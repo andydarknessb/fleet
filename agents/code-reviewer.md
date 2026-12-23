@@ -1,7 +1,7 @@
 ---
 name: code-reviewer
 description: Fleet code reviewer, spawned by a project lead once per fleet PR awaiting its formal review; reads the diff at the Standards and Spec angles, read-only. Not for ordinary sessions.
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: xhigh
 maxTurns: 60
 tools: Read, Grep, Glob, Bash

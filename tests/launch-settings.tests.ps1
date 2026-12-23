@@ -342,12 +342,12 @@ exit $LASTEXITCODE
   Write-Utf8 "$testRoot\state\work\active.json" '{"records":{}}'
 
   # ADR 0011 (fleet #37): the Principal comes through the door as pe-<tenant>, on the
-  # pinned Sonnet 5.5 id (owner ruling 2026-11-06, fleet #385; Opus 5.5 under ADR 0017 until then) at effort high, with the
+  # pinned Sonnet 5.6 id (owner ruling 2026-12-23, fleet #476; Sonnet 5.5 from fleet #385 until then) at effort high, with the
   # control-plane tenant-repo denial and its own ceiling; it is named by scheme and needs a tenant; it neither counts toward
   # nor is refused by the cap.
   $rp = Run-Launch @('-Role', 'principal', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'Propose triage.', '-DryRun')
   Assert-True ($rp.dryRun -eq $true) "a principal dry run must pass the gates (got: $rp)"
-  Assert-True ("$($rp.command)" -match '--model claude-sonnet-5-5 ') 'a principal with no -Model must run the pinned Sonnet 5.5 id (owner ruling 2026-11-06, fleet #385)'
+  Assert-True ("$($rp.command)" -match '--model claude-sonnet-5-6 ') 'a principal with no -Model must run the pinned Sonnet 5.6 id (owner ruling 2026-12-23, fleet #476)'
   Assert-True ("$($rp.command)" -match '--effort high') 'a principal must run at the role file effort'
   Assert-True ($rp.budget.ceiling -eq 30000) 'the principal ceiling must come from config/cycle.json'
   $denyP = @((Get-Content "$testRoot\state\sessions\pe-test.settings.dry-run.json" -Raw | ConvertFrom-Json).permissions.deny)
@@ -355,11 +355,11 @@ exit $LASTEXITCODE
   Assert-True ($denyP -contains "Edit($rootFwd/state/work/**)") 'a principal still loses the direct state-door writes'
   $rpf = Run-Launch @('-Role', 'principal', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'Propose triage.', '-Model', 'fable', '-DryRun')
   Assert-True ("$($rpf.command)" -match '--model claude-fable-5-1') 'an explicit -Model fable must resolve to the same pinned id'
-  # ADR 0017: the Arbiter comes through the door as ar-<tenant> on the pinned Opus 5.5 id at
+  # ADR 0017: the Arbiter comes through the door as ar-<tenant> on the pinned Opus 5.6 id (fleet #476) at
   # effort xhigh, with its own first-turn ceiling; it is named by scheme and needs a tenant.
   $rar = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'Decide triage.', '-DryRun')
   Assert-True ($rar.dryRun -eq $true) "an arbiter dry run must pass the gates (got: $rar)"
-  Assert-True ("$($rar.command)" -match '--model claude-opus-5-5') 'an arbiter with no -Model must run the pinned Opus 5.5 id (owner ruling 2026-10-20)'
+  Assert-True ("$($rar.command)" -match '--model claude-opus-5-6 ') 'an arbiter with no -Model must run the pinned Opus 5.6 id (owner ruling 2026-12-23, fleet #476)'
   Assert-True ("$($rar.command)" -match '--effort xhigh') 'an arbiter must run at the role file effort'
   Assert-True ($rar.budget.ceiling -eq 30000) 'the arbiter ceiling must come from config/cycle.json'
   Run-Launch @('-Role', 'arbiter', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-DryRun') | Out-Null
@@ -367,7 +367,7 @@ exit $LASTEXITCODE
   Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Parent', 'dispatcher', '-Prompt', 'x', '-DryRun') | Out-Null
   Assert-True ($script:lastExit -eq 4) 'an arbiter without -Tenant must be refused as a usage error'
   $rpl = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-DryRun')
-  Assert-True ("$($rpl.command)" -match '--model claude-sonnet-5-5 ') 'a project lead with no -Model must run the pinned Sonnet 5.5 id (owner ruling 2026-10-26)'
+  Assert-True ("$($rpl.command)" -match '--model claude-sonnet-5-6 ') 'a project lead with no -Model must run the pinned Sonnet 5.6 id (owner ruling 2026-12-23, fleet #476)'
   # fleet #392: every launch records a reason. The dry run names the one it was given; a launch given none is a human's, so manual.
   $rrd = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-DryRun')
   Assert-True ($rrd.launchReason -eq 'manual') "a launch with no -Reason must record manual in its output (got: $rrd)"
@@ -378,6 +378,18 @@ exit $LASTEXITCODE
   Assert-True ($script:lastExit -ne 0 -and "$rre" -match 'null or empty') "an empty -Reason must be refused by its validator, never recorded as an empty reason (got: $rre)"
   $rplo = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-Model', 'sonnet', '-DryRun')
   Assert-True ("$($rplo.command)" -match '--model sonnet\b') 'an explicit -Model must still override the project lead default (ICs take no sonnet: fleet #350)'
+  # fleet #476 (owner ruling 2026-12-23): the 5.6 tokens pin the 5.6 ids, the 5.5 tokens stay explicit overrides pinned to their own
+  # ids, and 'opus' still pins Opus 4.8.
+  $rao56 = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-Model', 'opus-5.6', '-DryRun')
+  Assert-True ("$($rao56.command)" -match '--model claude-opus-5-6 ') "-Model opus-5.6 must be accepted and pin claude-opus-5-6 (got: $rao56)"
+  $rsl56 = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-Model', 'sonnet-5.6', '-DryRun')
+  Assert-True ("$($rsl56.command)" -match '--model claude-sonnet-5-6 ') "-Model sonnet-5.6 must be accepted and pin claude-sonnet-5-6 (got: $rsl56)"
+  $rao55 = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-Model', 'opus-5.5', '-DryRun')
+  Assert-True ("$($rao55.command)" -match '--model claude-opus-5-5 ') "-Model opus-5.5 must still be accepted and pin claude-opus-5-5 (got: $rao55)"
+  $rsl55 = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-Model', 'sonnet-5.5', '-DryRun')
+  Assert-True ("$($rsl55.command)" -match '--model claude-sonnet-5-5 ') "-Model sonnet-5.5 must still be accepted and pin claude-sonnet-5-5 (got: $rsl55)"
+  $rpo = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-Model', 'opus', '-DryRun')
+  Assert-True ("$($rpo.command)" -match '--model claude-opus-4-8 ') "-Model opus must still pin claude-opus-4-8 (got: $rpo)"
   # Fleet #350 (ruling 13): haiku is the IC's model alone. A control-plane role runs its role file's model,
   # so -Model haiku on one is refused at the door, dry runs included.
   $rplh = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-Model', 'haiku', '-DryRun')

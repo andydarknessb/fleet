@@ -11,8 +11,8 @@ param(
   [string]$Reason = 'manual',  # fleet #392: why this launch happened, recorded as launchReason on the roster row and in the output: rotation:<merges|age|job-tokens|forced>, wake:<what changed>, recover, respawn-fallback, launch-needed, assignment, or manual (a human's launch, the default)
   [ValidateSet('', 'auto', 'allowlist')]
   [string]$Permissions, # the permission profile (ADR 0016); an assignment manifest's own `permissions` wins, and a validated -Recover's roster row does too. Empty = auto.
-  [ValidateSet('', 'sonnet', 'opus', 'haiku', 'fable', 'opus-5.5', 'sonnet-5.5')]
-  [string]$Model,   # per-launch override of the role file's model (project leads use it per ticket); 'opus' pins to Opus 4.8, 'opus-5.5' to Opus 5.5, 'sonnet-5.5' to Sonnet 5.5 (the project-lead and Principal default); an IC runs 'haiku' only (fleet #350), see $modelArgs below
+  [ValidateSet('', 'sonnet', 'opus', 'haiku', 'fable', 'opus-5.5', 'sonnet-5.5', 'opus-5.6', 'sonnet-5.6')]
+  [string]$Model,   # per-launch override of the role file's model (project leads use it per ticket); 'opus' pins to Opus 4.8, 'opus-5.6' to Opus 5.6 (the Arbiter default), 'sonnet-5.6' to Sonnet 5.6 (the project-lead and Principal default, fleet #476); 'opus-5.5' and 'sonnet-5.5' pin Opus 5.5 and Sonnet 5.5 as explicit overrides; an IC runs 'haiku' only (fleet #350), see $modelArgs below
   [switch]$Force,   # bypass the cap (Cory only); does not restore the legacy IC prompt path (fleet #89: retired for good)
   [switch]$Recover, # bin\recover.ps1's reboot-recovery relaunch of an IC ONLY: honoured only when
                     # the live roster already holds a row of that exact -Name, role ic, status
@@ -539,12 +539,12 @@ try {
   # resolves to claude-fable-5-1 and a default-Fable bump cannot move it silently; the installed
   # CLI 2.1.269 admits claude-fable-5-1 to auto mode, verified in its model predicate
   # 2026-09-11, so no fleet #28-style refusal. Other tokens keep their CLI aliases.
-  # An arbiter launched with no -Model runs its own pin, Opus 5.5 (owner ruling 2026-10-20,
-  # ADR 0017 amendment); the role file's `model:` agrees.
-  # A project lead launched with no -Model runs Sonnet 5.5 (owner ruling 2026-10-26; Opus
-  # 5.5 from 2026-09-23 until then), pinned for the same reason.
-  # A principal launched with no -Model runs its own pin, Sonnet 5.5 (owner ruling 2026-11-06,
-  # fleet #385; Opus 5.5 under ADR 0017 until then), at the role file's high effort.
+  # An arbiter launched with no -Model runs its own pin, Opus 5.6 (owner ruling 2026-12-23, fleet #476;
+  # Opus 5.5 under the 2026-10-20 ruling before it, ADR 0017 amendment); the role file's `model:` agrees.
+  # A project lead launched with no -Model runs Sonnet 5.6 (owner ruling 2026-12-23, fleet #476; Sonnet
+  # 5.5 from 2026-10-26 until then, Opus 5.5 from 2026-09-23 before that), pinned for the same reason.
+  # A principal launched with no -Model runs its own pin, Sonnet 5.6 (owner ruling 2026-12-23, fleet #476;
+  # Sonnet 5.5 from fleet #385 until then), at the role file's high effort.
   # Every IC runs pinned Haiku 5.5 (owner ruling 2026-10-30, fleet #350), whatever the manifest
   # names: the door refuses any other IC model above.
   # The pins and role defaults live in _common.ps1 (Resolve-LaunchModel) since fleet
