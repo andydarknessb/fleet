@@ -14,7 +14,7 @@ Assert-Match $ic 'otherwise use `Refs #n`' 'IC instructions must provide the non
 # Fleet #425: the code reviewer worker's pins, and the lead's review step that names it.
 $codeReviewer = Get-Content "$root\agents\code-reviewer.md" -Raw -Encoding UTF8
 $lead = Get-Content "$root\agents\project-lead.md" -Raw -Encoding UTF8
-Assert-Match $codeReviewer '(?m)^model: claude-sonnet-5-5\r?$' 'The code reviewer must pin claude-sonnet-5-5'
+Assert-Match $codeReviewer '(?m)^model: claude-sonnet-5-6\r?$' 'The code reviewer must pin claude-sonnet-5-6 (owner ruling 2026-12-23, fleet #476)'
 Assert-Match $codeReviewer '(?m)^effort: xhigh\r?$' 'The code reviewer must run at xhigh effort'
 Assert-Match $codeReviewer '(?m)^tools: Read, Grep, Glob, Bash\r?$' 'The code reviewer must be read-only: Read, Grep, Glob, Bash'
 Assert-Match $lead 'subagent_type: "code-reviewer"' 'The project lead must spawn the code reviewer by subagent_type'

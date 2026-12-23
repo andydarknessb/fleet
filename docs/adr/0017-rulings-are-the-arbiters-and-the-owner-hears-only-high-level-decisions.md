@@ -299,9 +299,24 @@ On 2026-12-23 he ruled to build it.
   `Approved`.
 - The guard hook gives the Arbiter the write boundary the Principal had. A
   Verdict by hand is refused in every role, the Arbiter included.
-- Tiers: the Arbiter stays on Opus 5.5 at xhigh. The Principal tier of the
+- Tiers: the Arbiter stays on Opus at xhigh (which Opus is the next amendment's). The Principal tier of the
   2026-11-06 amendment and its return-or-edit revert trigger are void, and the
   scorecard row that carried the trigger is removed.
 
 Left for later (fleet #472): the inert `principal` branches in the launch door,
 the rotation policy and the tests, and the tenants' docs that name the Principal.
+
+## Amendment 2026-12-23 - the Arbiter on Opus 5.6, the project lead and the reviewers on Sonnet 5.6 (owner ruling)
+
+Cory ruled on 2026-12-23: the fleet's defaults move one release up. The Arbiter
+runs `claude-opus-5-6` at effort xhigh. The project lead, the code-reviewer and
+the qa-reviewer run `claude-sonnet-5-6` at their role-file efforts, and the
+Principal's default follows. ICs and the researcher stay on Haiku 5.5: a Haiku
+change needs the allowlist rehearsal of ADR 0016. Both ids were probed through
+CLI 2.1.312 before the pins moved.
+
+The launch door gains the tokens `opus-5.6` and `sonnet-5.6`. `opus-5.5` and
+`sonnet-5.5` remain valid explicit overrides, pinned to their own ids. The pins
+stay exact ids: a new release reaches the fleet by a ruling and a pin change,
+never by an alias. A running session picks the new model up at its next launch
+or rotation.
