@@ -234,7 +234,8 @@ exit 0
 
   # fleet #476 (owner ruling 2026-12-23): the Arbiter and the project lead moved to Opus 5.6 and Sonnet 5.6. A row with no recorded
   # model is held to the door's default: a session still on the old default is stopped and relaunched on the new pin, never respawned
-  # on its frozen 5.5 flags. A row that records a token is a hand-set choice, old or new: kept, and carried into a relaunch as -Model.
+  # on its frozen 5.5 flags. A row that records a token other than its role's current default is a hand-set choice: kept, and carried
+  # into a relaunch as -Model. A row that records the current default token is relaunched with no -Model, the same as a row with none.
   [IO.File]::WriteAllText("$testRoot\state\flags\arbiter-live", '')   # the sentinel expects an Arbiter only while this stands (ADR 0017)
   Write-Utf8 "$testRoot\agents\arbiter.md" "---`nname: arbiter`nmodel: claude-opus-5-6`neffort: xhigh`n---`nArbiter."
   function Run-Static { param([string]$Name, [string]$Role, [string]$RowModel, [string[]]$Flags)
@@ -272,6 +273,12 @@ exit 0
   # L3: a project lead that records the old token sonnet-5.5 is a hand-set choice: its frozen Sonnet 5.5 respawns, nothing is moved.
   $l3 = Run-Static 'pl-test' 'project-lead' 'sonnet-5.5' @('--name', 'pl-test', '--agent', 'project-lead', '--settings', 'x', '--model', 'claude-sonnet-5-5', '--effort', 'high')
   Assert-True (($l3.calls -contains 'claude respawn job-s') -and -not (@($l3.calls) | Where-Object { $_ -like 'launch *' })) "L3 (fleet #476): a project lead recorded sonnet-5.5 respawns on its own Sonnet 5.5 (calls: $($l3.calls -join '; '))"
+  # L4 (fleet #476): a row that records the lead's current default token is relaunched as exactly 'launch pl-test', with no -Model, so it follows later default changes.
+  $l4 = Run-Static 'pl-test' 'project-lead' 'sonnet-5.6' @('--name', 'pl-test', '--agent', 'project-lead', '--settings', 'x', '--model', 'claude-sonnet-5-6', '--effort', 'medium')
+  Assert-True (($l4.calls -contains 'claude stop job-s') -and ($l4.calls -contains 'launch pl-test') -and -not (@($l4.calls) | Where-Object { $_ -like 'launch pl-test|*' })) "L4 (fleet #476): a row recording the lead's current default sonnet-5.6 is relaunched with no -Model (calls: $($l4.calls -join '; '))"
+  # L5 (fleet #476): a row that records opus-5.6, a hand-set model that is not the lead's default, is kept and carried into the relaunch as -Model.
+  $l5 = Run-Static 'pl-test' 'project-lead' 'opus-5.6' @('--name', 'pl-test', '--agent', 'project-lead', '--settings', 'x', '--model', 'claude-opus-5-6', '--effort', 'medium')
+  Assert-True (($l5.calls -contains 'claude stop job-s') -and ($l5.calls -contains 'launch pl-test|opus-5.6') -and -not ($l5.calls -contains 'claude respawn job-s')) "L5 (fleet #476): a relaunch of a row recording opus-5.6 keeps -Model opus-5.6 (calls: $($l5.calls -join '; '))"
   Remove-Item Env:MOCK_ROW_NAME -ErrorAction SilentlyContinue
   Remove-Item "$testRoot\state\flags\arbiter-live" -ErrorAction SilentlyContinue
 
