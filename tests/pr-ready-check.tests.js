@@ -210,6 +210,9 @@ test('#181: a triggered diff with no risk review recorded at the head is a risk-
   assert.match(missing[0].detail, /concurrency/);
   assert.match(missing[0].detail, /ic\.md step 5/);
   assert.match(missing[0].detail, /endzone:issue-1730 records no risk review/);
+  // The message is read by an IC that spawns the reviewer: it must not hand over a model to pass (fleet #476 QA, 30-day trace).
+  assert.doesNotMatch(missing[0].detail, /\(sonnet\)/, 'the message must not name a model the IC could pass as an override');
+  assert.match(missing[0].detail, /no `model` override/, 'the message must say to spawn the reviewer with no model override');
 
   const stale = riskDefects({ repo: '.', base: 'b', head: 'HEAD', issue: 1730, tenant, classify, getRecord: () => ({ review: { risk: { artifact: 'state/reviews/x/risk-001.json', headSha: 'b'.repeat(40) } } }) });
   assert.equal(stale.length, 1, 'a risk review at an older head does not cover this one');

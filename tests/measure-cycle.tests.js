@@ -533,6 +533,8 @@ test('#124: modelFamily folds aliases and full ids onto one family key and keeps
   assert.deepEqual(modelFamily('fable'), { key: 'fable', recognized: true });
   assert.deepEqual(modelFamily('deepseek-flash'), { key: 'deepseek', recognized: true });
   assert.deepEqual(modelFamily('claude-fable-5-1'), { key: 'fable', recognized: true });
+  assert.deepEqual(modelFamily('claude-opus-5-6'), { key: 'opus', recognized: true });
+  assert.deepEqual(modelFamily('claude-sonnet-5-6'), { key: 'sonnet', recognized: true });
   assert.deepEqual(modelFamily('gpt-9-turbo'), { key: 'gpt-9-turbo', recognized: false });
   assert.deepEqual(modelFamily(null), { key: 'unknown', recognized: false });
   assert.deepEqual(modelFamily(''), { key: 'unknown', recognized: false });
@@ -552,6 +554,24 @@ test('#124: a unit on `sonnet` and one on `claude-sonnet-5` report one sonnet ro
   assert.equal(report.byModel.sonnet.sessions, 2);
   assert.deepEqual(report.units.map((u) => [u.model, u.modelRaw]), [['sonnet', 'sonnet'], ['sonnet', 'claude-sonnet-5']]);
   assert.deepEqual(report.sessions.map((s) => s.model), ['sonnet', 'sonnet']);
+  assert.deepEqual(report.unrecognizedModels, []);
+});
+
+test('fleet #476: a session on claude-opus-5-6 counts under opus and one on claude-sonnet-5-6 under sonnet, with nothing unrecognized', () => {
+  const a = parseTranscript(sessionTranscript({ sessionId: 's-a', name: 'ic-1', model: 'claude-opus-5-6', pr: 101 }), 'fixture/s-a.jsonl');
+  const b = parseTranscript(sessionTranscript({ sessionId: 's-b', name: 'ic-2', model: 'claude-sonnet-5-6', pr: 102 }), 'fixture/s-b.jsonl');
+  const cycles = buildCycleRecords({
+    roster: { sessions: [icRow(1, 's-a'), icRow(2, 's-b')] },
+    transcripts: [a, b],
+    pullRequestStates: { 'endzone:101': { state: 'MERGED', mergedAt: '2026-09-01T00:00:30.000Z' }, 'endzone:102': { state: 'MERGED', mergedAt: '2026-09-01T00:00:30.000Z' } },
+  });
+  const report = buildReport(cycles.records, cycles.excluded, { sessionMetrics: cycles.sessionMetrics });
+  assert.deepEqual(Object.keys(report.byModel).sort(), ['opus', 'sonnet']);
+  assert.equal(report.byModel.opus.units, 1);
+  assert.equal(report.byModel.opus.sessions, 1);
+  assert.equal(report.byModel.sonnet.units, 1);
+  assert.equal(report.byModel.sonnet.sessions, 1);
+  assert.deepEqual(report.units.map((u) => [u.model, u.modelRaw]).sort(), [['opus', 'claude-opus-5-6'], ['sonnet', 'claude-sonnet-5-6']]);
   assert.deepEqual(report.unrecognizedModels, []);
 });
 

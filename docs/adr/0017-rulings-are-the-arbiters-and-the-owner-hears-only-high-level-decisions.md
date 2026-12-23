@@ -270,3 +270,18 @@ so the existing checks (`MAX_ICS_REACHED`, launch's cap refusal, the Stop hook's
 still applies. The fallbacks of 3 for a tenant with no `maxIcs` are unchanged.
 Supersedes the six-IC and cap-9 rulings above; usage is now bounded only by the
 weekly limit.
+
+## Amendment 2026-12-23 - the Arbiter on Opus 5.6, the project lead and the reviewers on Sonnet 5.6 (owner ruling)
+
+Cory ruled on 2026-12-23: the fleet's defaults move one release up. The Arbiter
+runs `claude-opus-5-6` at effort xhigh. The project lead, the code-reviewer and
+the qa-reviewer run `claude-sonnet-5-6` at their role-file efforts, and the
+Principal's default follows. ICs and the researcher stay on Haiku 5.5: a Haiku
+change needs the allowlist rehearsal of ADR 0016. Both ids were probed through
+CLI 2.1.312 before the pins moved.
+
+The launch door gains the tokens `opus-5.6` and `sonnet-5.6`. `opus-5.5` and
+`sonnet-5.5` remain valid explicit overrides, pinned to their own ids. The pins
+stay exact ids: a new release reaches the fleet by a ruling and a pin change,
+never by an alias. A running session picks the new model up at its next launch
+or rotation.
