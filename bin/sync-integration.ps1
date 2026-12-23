@@ -175,7 +175,7 @@ function Get-RefusalKind {
 
 function New-SameTreeAnswer {
   param([string]$Def, [string]$Rel, [int]$Ahead)
-  return ([ordered]@{ synced = $false; escalate = $false; reason = "$Rel is $Ahead commit(s) ahead of $Def with no file different, and the ruleset does not accept its tip; it adds no content $Def lacks, so there is nothing to bring back" } | ConvertTo-Json -Compress)
+  return ([ordered]@{ synced = $false; escalate = $false; reason = "$Rel is $Ahead commit(s) ahead of $Def with no file different; the ruleset refused the fast-forward for required status checks the fleet cannot post, and it adds no content $Def lacks, so there is nothing to bring back" } | ConvertTo-Json -Compress)
 }
 
 function Get-SyncStallMinutes {
@@ -400,7 +400,7 @@ if ($LASTEXITCODE -ne 0) {
   }
   Write-Output ($result | ConvertTo-Json -Compress); exit 2
 }
-# fleet #468: a refused fast-forward of a tip with no file different pages for nothing; a tip the ruleset accepts is still fast-forwarded.
+# fleet #468: a same-tree tip refused for required status checks nobody can post pages for nothing; every other outcome is as before.
 $sameTree = $false
 & git -C $repo diff --quiet --ignore-submodules=none "origin/$def" "origin/$rel" 2>$null
 if ($LASTEXITCODE -eq 0) { $sameTree = $true }
@@ -417,7 +417,6 @@ $memoPath = "$FleetHome\state\sentinel\sync-last-$Tenant.json"
 $memo = $null; try { $memo = Read-Json $memoPath } catch {}
 $required = Get-RequiredContexts -Repo $t.github -Branch $def
 $tipState = Get-CommitCheckState -Repo $t.github -Sha $tipSha
-if ($sameTree -and $required.status -eq 'ok' -and $tipState.status -eq 'ok' -and @($required.contexts | Where-Object { $tipState.classes[$_] -ne 'success' }).Count -gt 0) { Write-Output (New-SameTreeAnswer -Def $def -Rel $rel -Ahead $ahead); exit 0 }
 if ($required.status -eq 'ok' -and $tipState.status -eq 'ok') {
   $failedChecks = @($required.contexts | Where-Object { $tipState.classes[$_] -eq 'failed' })
   $waitingOn = @($required.contexts | Where-Object { $tipState.classes[$_] -eq 'pending' })
@@ -465,7 +464,6 @@ if ($ok) {
   Remove-Item $memoPath -ErrorAction SilentlyContinue
   Write-Output (@{ synced = $true; fastForwarded = $ahead; to = (& git -C $repo rev-parse --short "origin/$rel") } | ConvertTo-Json -Compress)
 } else {
-  if ($sameTree) { Write-Output (New-SameTreeAnswer -Def $def -Rel $rel -Ahead $ahead); exit 0 }
   $pushError = (("$pushErrText" -replace '\s+', ' ').Trim())
   $refusal = Get-RefusalKind $pushError $reviewContext
   if ($refusal -eq 'sync-waiting') {
@@ -482,6 +480,7 @@ if ($ok) {
     if ($unattested.escalate) { exit 2 }
     exit 0
   }
+  if ($sameTree -and $pushError -match 'required status checks?\b[^.]*\b(is|are) expected') { Write-Output (New-SameTreeAnswer -Def $def -Rel $rel -Ahead $ahead); exit 0 }
   Write-Output (@{ synced = $false; pushError = $pushError; escalate = $true; kind = 'sync-refused' } | ConvertTo-Json -Compress)
   exit 2
 }
