@@ -255,7 +255,9 @@ try {
     if ($HookStderr) {
       [IO.Directory]::CreateDirectory("$remote\hooks") | Out-Null
       $logPath = ("$dir\hook-attempts.log").Replace('\', '/')
-      Write-Utf8 "$remote\hooks\pre-receive" ("#!/bin/sh`necho attempt >> `"$logPath`"`necho `"remote: error: GH013: Repository rule violations found for refs/heads/main.`" 1>&2`necho 'remote: $HookStderr' 1>&2`nexit 1`n")
+      # One remote: line per line of $HookStderr: GitHub lists each violated rule on its own line.
+      $hookEcho = (@("$HookStderr" -split "`n") | ForEach-Object { "echo 'remote: $_' 1>&2" }) -join "`n"
+      Write-Utf8 "$remote\hooks\pre-receive" ("#!/bin/sh`necho attempt >> `"$logPath`"`necho `"remote: error: GH013: Repository rule violations found for refs/heads/main.`" 1>&2`n${hookEcho}`nexit 1`n")
     }
     $tenantObj = [ordered]@{ name = $Name; repo = $repo; github = 'owner/repo'; defaultBranch = 'main'; releaseBranch = 'integration' }
     if ($ReviewStatus) { $tenantObj.reviewStatus = $ReviewStatus }
@@ -707,7 +709,7 @@ try {
   $eq1 = New-FfFixture 'eq1' $gh013 -Empty
   $env:MOCK_GH_DIR = $eq1.dir
   $q1 = Run-Sync @('-Tenant', 'eq1', '-Apply')
-  Assert-True ($script:lastExit -eq 0 -and $q1.synced -eq $false -and -not $q1.escalate -and "$($q1.reason)" -match 'nothing to bring back' -and "$($q1.reason)" -match 'required status checks the fleet cannot post') "EQ1: a same-tree tip refused for required checks nobody can post is answered quietly, exit 0 (exit $($script:lastExit), got $($q1 | ConvertTo-Json -Compress))"
+  Assert-True ($script:lastExit -eq 0 -and $q1.synced -eq $false -and -not $q1.escalate -and "$($q1.reason)" -match 'nothing to bring back' -and "$($q1.reason)" -match 'required status checks that are not on its tip') "EQ1: a same-tree tip refused for required checks nobody can post is answered quietly, exit 0 (exit $($script:lastExit), got $($q1 | ConvertTo-Json -Compress))"
   Assert-True ((Get-LineCount "$($eq1.dir)\hook-attempts.log") -eq 1) 'EQ1: exactly one push attempt is logged'
   Assert-True (-not (Test-Path "$testRoot\state\sentinel\sync-last-eq1.json")) 'EQ1: no sync-last memo is written'
   Assert-True (-not (Test-Path "$($eq1.dir)\pr-create-calls.log")) 'EQ1: no reconciliation PR is created'
@@ -753,6 +755,25 @@ try {
   $q7 = Run-Sync @('-Tenant', 'eq7', '-Apply')
   Assert-True ($script:lastExit -eq 2 -and $q7.kind -eq 'sync-refused' -and $q7.escalate -eq $true) "EQ7: a file-changing tip refused for required checks is sync-refused, exit 2 (exit $($script:lastExit), got $($q7 | ConvertTo-Json -Compress))"
   Assert-True ((Get-LineCount "$($eq7.dir)\hook-attempts.log") -eq 1) 'EQ7: exactly one push attempt is logged'
+  # EQ8: a same-tree refusal that also names another violated rule is not status-check-only: it still escalates.
+  $eq8 = New-FfFixture 'eq8' ("- Cannot update this protected ref.`n- 2 of 2 required status checks are expected.") -Empty
+  Set-MockApi $eq8 $null $null $null
+  $env:MOCK_GH_DIR = $eq8.dir
+  $q8 = Run-Sync @('-Tenant', 'eq8', '-Apply')
+  Assert-True ($script:lastExit -eq 2 -and $q8.kind -eq 'sync-refused' -and $q8.escalate -eq $true) "EQ8: a same-tree refusal that also names a protected ref is sync-refused, exit 2 (exit $($script:lastExit), got $($q8 | ConvertTo-Json -Compress))"
+  # EQ9: the statelite refusal as GitHub prints it: one rule per line, a URL line and a blank line. Quiet.
+  $eq9 = New-FfFixture 'eq9' ("error: GH013: Repository rule violations found for refs/heads/integration.`nReview all repository rules at https://github.com/andydarknessb/stat-elite/rules?ref=refs%2Fheads%2Fintegration`n`n- 2 of 2 required status checks are expected.") -Empty
+  Set-MockApi $eq9 $null $null $null
+  $env:MOCK_GH_DIR = $eq9.dir
+  $q9 = Run-Sync @('-Tenant', 'eq9', '-Apply')
+  Assert-True ($script:lastExit -eq 0 -and $q9.synced -eq $false -and -not $q9.escalate -and "$($q9.reason)" -match 'nothing to bring back' -and "$($q9.reason)" -match 'not on its tip') "EQ9: the statelite refusal on a same-tree tip is answered quietly, exit 0 (exit $($script:lastExit), got $($q9 | ConvertTo-Json -Compress))"
+  Assert-True ((Get-LineCount "$($eq9.dir)\hook-attempts.log") -eq 1) 'EQ9: exactly one push attempt is logged'
+  # EQ10: one rule is another refusal and the status line is one of two missing: still escalates.
+  $eq10 = New-FfFixture 'eq10' ("- Changes must be made through a pull request.`n- 1 of 2 required status checks are expected.") -Empty
+  Set-MockApi $eq10 $null $null $null
+  $env:MOCK_GH_DIR = $eq10.dir
+  $q10 = Run-Sync @('-Tenant', 'eq10', '-Apply')
+  Assert-True ($script:lastExit -eq 2 -and $q10.kind -eq 'sync-refused' -and $q10.escalate -eq $true) "EQ10: a same-tree refusal that also names a pull-request rule is sync-refused, exit 2 (exit $($script:lastExit), got $($q10 | ConvertTo-Json -Compress))"
   $env:PATH = "$testRoot\mock-bin;$oldPath"
   Remove-Item Env:MOCK_REC_DIR, Env:MOCK_GH_DIR -ErrorAction SilentlyContinue
 

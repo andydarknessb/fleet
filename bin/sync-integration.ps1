@@ -175,7 +175,16 @@ function Get-RefusalKind {
 
 function New-SameTreeAnswer {
   param([string]$Def, [string]$Rel, [int]$Ahead)
-  return ([ordered]@{ synced = $false; escalate = $false; reason = "$Rel is $Ahead commit(s) ahead of $Def with no file different; the ruleset refused the fast-forward for required status checks the fleet cannot post, and it adds no content $Def lacks, so there is nothing to bring back" } | ConvertTo-Json -Compress)
+  return ([ordered]@{ synced = $false; escalate = $false; reason = "$Rel is $Ahead commit(s) ahead of $Def with no file different; the ruleset refused the fast-forward for required status checks that are not on its tip, and it adds no content $Def lacks, so there is nothing to bring back" } | ConvertTo-Json -Compress)
+}
+
+function Test-StatusCheckOnlyRefusal {
+  # fleet #468: a refusal that also names another violated rule is not a status-check-only refusal and still escalates.
+  param([string]$Text)
+  $status = 'required status checks?\b[^.]*\b(is|are) expected'
+  $items = @(("$Text" -split 'remote:') | ForEach-Object { "$_".Trim() } | Where-Object { $_.StartsWith('- ') })
+  if ($items.Count -eq 0) { return ("$Text" -match $status) }
+  return (@($items | Where-Object { $_ -notmatch $status }).Count -eq 0)
 }
 
 function Get-SyncStallMinutes {
@@ -480,7 +489,7 @@ if ($ok) {
     if ($unattested.escalate) { exit 2 }
     exit 0
   }
-  if ($sameTree -and $pushError -match 'required status checks?\b[^.]*\b(is|are) expected') { Write-Output (New-SameTreeAnswer -Def $def -Rel $rel -Ahead $ahead); exit 0 }
+  if ($sameTree -and (Test-StatusCheckOnlyRefusal $pushError)) { Write-Output (New-SameTreeAnswer -Def $def -Rel $rel -Ahead $ahead); exit 0 }
   Write-Output (@{ synced = $false; pushError = $pushError; escalate = $true; kind = 'sync-refused' } | ConvertTo-Json -Compress)
   exit 2
 }
