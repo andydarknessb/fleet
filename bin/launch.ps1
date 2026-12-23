@@ -532,9 +532,9 @@ try {
   $settingsWritePath = if ($DryRun) { "$FleetHome\state\sessions\$Name.settings.dry-run.json" } else { $settingsPath }
   Write-Json $settingsWritePath $settings
 
-  # The friendly -Model token is passed to `claude --model`, but the bare 'opus'
-  # alias tracks the latest Opus (currently Opus 5), so pin 'opus' to the concrete id: an
-  # explicit -Model opus runs Opus 4.8 (ICs run Haiku 5.5 alone, fleet #350). 'fable' stays
+  # The friendly -Model token is passed to `claude --model` unless $script:LaunchModelPins (_common.ps1)
+  # pins it: 'opus' pins claude-opus-4-8, so an explicit -Model opus runs Opus 4.8 (ICs run Haiku 5.5
+  # alone, fleet #350). 'fable' stays
   # pinned (ADR 0011) so an explicit -Model fable
   # resolves to claude-fable-5-1 and a default-Fable bump cannot move it silently; the installed
   # CLI 2.1.269 admits claude-fable-5-1 to auto mode, verified in its model predicate
