@@ -314,6 +314,15 @@ function Get-JobState { param($Id) Read-Json "$env:USERPROFILE\.claude\jobs\$Id\
 # on #4, ..." (pe-nidus) and "Approve PR #26 amendment ..." (pl-nidus) read as
 # prompts under a case-blind `^approve `, deferring every wake for hours.
 function Test-PermissionPromptNeeds { param([string]$Needs) return ("$Needs" -cmatch '^approve [A-Za-z][\w-]*(\([^)]*\))?: ') }
+# The CLI writes its rate-limit notice into `needs`; it asks nothing, so it is not a human-wait (fleet #467).
+function Test-RateLimitNeeds { param([string]$Needs) return ("$Needs" -match '(?i)\brate limited\b|\bhit your [\w -]{1,20} limit\b') }
+# fleet #467: a rate-limited session is healed once the hourly Usage limit reading stops saying rejected; an unknown reading heals, bounded by the heal cap.
+function Test-UsageStillLimited {
+  $u = $null; try { $u = Read-Json "$FleetHome\state\usage\latest.json" } catch { return $false }
+  if (-not $u -or "$($u.status)" -cne 'rejected') { return $false }
+  $at = ConvertTo-UtcDateTime $u.at
+  return [bool]($at -and $at -ge (Get-Date).ToUniversalTime().AddMinutes(-90))
+}
 # The --model and --effort a launch passes today, in one place (fleet #121): launch.ps1
 # builds its command from these, and sentinel-check.ps1 compares a daemon job's frozen
 # respawnFlags against them before `claude respawn` replays that job. 'opus' pins Opus 4.8

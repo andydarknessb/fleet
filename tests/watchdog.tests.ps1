@@ -1050,6 +1050,36 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   Remove-Item "$testRoot\state\watchdog\paged.json" -ErrorAction SilentlyContinue
   Remove-Item "$testRoot\state\watchdog\banner.txt" -ErrorAction SilentlyContinue
 
+  # ===== fleet #467: an escalated Stall is the owner's, so its record is not work waiting =====
+  # The stall entry is shaped as the stall block writes it (frontier-wake.json `stalls`, keyed stall:<record>:<since>).
+  # The suite's only tenant is "test", so the records are test:issue-N.
+  $stallKey467 = 'stall:test:issue-7:2026-12-08T16:55:56.8149692Z'
+  Remove-Item "$testRoot\state\watchdog\paged.json" -ErrorAction SilentlyContinue
+  # Case FD-ST1 (red-tell, fleet #467): the only waiting record has an escalated Stall -> no fleet-dead, no fleet-dead page, the tick reads idle.
+  Write-Utf8 "$testRoot\state\work\active.json" '{"schemaVersion":1,"records":{"test:issue-7":{"id":"test:issue-7","tenant":"test","issue":7,"state":"implementing"}}}'
+  Write-Utf8 "$testRoot\state\watchdog\frontier-wake.json" ('{"tenants":{},"stalls":{"' + $stallKey467 + '":{"deliveredAt":"2026-12-08T17:00:00.000Z","escalatedAt":"2026-12-08T19:00:00.000Z"}}}')
+  $fdst1 = Run-Watchdog
+  Assert-True (-not (@($fdst1.conditions) -contains 'fleet-dead')) 'an escalated Stall belongs to the owner: its record alone must not raise fleet-dead'
+  Assert-True (@($fdst1.newlyPaged | Where-Object { $_.key -eq 'fleet-dead' }).Count -eq 0) 'an escalated Stall must page no fleet-dead'
+  Assert-True ($fdst1.idle -eq $true) 'an escalated Stall alone must read as idle'
+  Remove-Item "$testRoot\state\watchdog\paged.json" -ErrorAction SilentlyContinue
+  # Case FD-ST2 (control, fleet #467): the same record with a delivered Stall that has not escalated still counts as work waiting.
+  Write-Utf8 "$testRoot\state\watchdog\frontier-wake.json" ('{"tenants":{},"stalls":{"' + $stallKey467 + '":{"deliveredAt":"2026-12-08T17:00:00.000Z","escalatedAt":null}}}')
+  $fdst2 = Run-Watchdog
+  Assert-True (@($fdst2.conditions) -contains 'fleet-dead') 'a delivered Stall that has not escalated must still raise fleet-dead'
+  Remove-Item "$testRoot\state\watchdog\paged.json" -ErrorAction SilentlyContinue
+  # Case FD-ST3 (control, fleet #467): two waiting records, only one escalated -> the other still counts as work waiting.
+  Write-Utf8 "$testRoot\state\work\active.json" '{"schemaVersion":1,"records":{"test:issue-7":{"id":"test:issue-7","tenant":"test","issue":7,"state":"implementing"},"test:issue-8":{"id":"test:issue-8","tenant":"test","issue":8,"state":"implementing"}}}'
+  Write-Utf8 "$testRoot\state\watchdog\frontier-wake.json" ('{"tenants":{},"stalls":{"' + $stallKey467 + '":{"deliveredAt":"2026-12-08T17:00:00.000Z","escalatedAt":"2026-12-08T19:00:00.000Z"}}}')
+  $fdst3 = Run-Watchdog
+  Assert-True (@($fdst3.conditions) -contains 'fleet-dead') 'a second implementing record with no Stall must still raise fleet-dead'
+  Remove-Item "$testRoot\state\watchdog\paged.json" -ErrorAction SilentlyContinue
+  # Case FD-ST4 (fleet #467): revision is waited on the same way, so an escalated Stall takes its record out of the waiting set.
+  Write-Utf8 "$testRoot\state\work\active.json" '{"schemaVersion":1,"records":{"test:issue-7":{"id":"test:issue-7","tenant":"test","issue":7,"state":"revision"}}}'
+  $fdst4 = Run-Watchdog
+  Assert-True (-not (@($fdst4.conditions) -contains 'fleet-dead')) 'an escalated Stall on a revision record must not raise fleet-dead'
+  Remove-Item "$testRoot\state\work\active.json", "$testRoot\state\watchdog\frontier-wake.json", "$testRoot\state\watchdog\paged.json" -ErrorAction SilentlyContinue
+
   # ===== Ticket 453: a planner that cannot answer pages its tenant, a triage frontier that cannot be read pages its =====
   # ===== tenant, and a Principal or an Arbiter on a permission prompt pages as a lead or an IC does =====
   # Pages are read back from state/pages/pages.jsonl (each audit line carries detail.key): an unconfigured page of a standing
@@ -1374,6 +1404,54 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   $h7dEntry = @($h7d.healed | Where-Object { $_.name -eq 'pl-test' })
   Assert-True ($h7dEntry.Count -eq 1 -and $h7dEntry[0].ok -eq $false -and "$($h7dEntry[0].reason)" -match 'unreadable') 'the reason must name the unreadable job state'
   Assert-True (@($h7d.conditions).Count -eq 0) 'an unreadable job state must page nothing'
+
+  # ===== fleet #467: the CLI's rate-limit notice in `needs` asks nothing =====
+  # Built from [char] codes so this file stays ASCII: the em dash and middle dot are in the CLI's own wording.
+  $rlDash467 = [string][char]0x2014; $rlDot467 = [string][char]0x00B7
+  $rlNeeds467 = 'rate limited ' + $rlDash467 + ' wait and retry ' + $rlDot467 + " You've hit your 5-hour limit"
+  $rlNowIso467 = (Get-Date).ToUniversalTime().ToString('o')
+  # The Usage limit reading (state/usage/latest.json, written hourly by usage-probe.ps1) decides whether the notice heals: a
+  # still-rejected reading at most 90 minutes old holds it; no reading, any other status or an older reading heals it.
+  # Each case starts with one prior heal attempt in heal.json, so a tick that does not heal must leave that file byte for byte.
+  $rlHealSeed467 = '{"pl-test":{"attempts":["' + (Get-Date).ToUniversalTime().AddMinutes(-5).ToString('o') + '"]}}'
+  [IO.Directory]::CreateDirectory("$testRoot\state\usage") | Out-Null
+  Set-AgentsRows "[$dispRow,$blockedPlRowH7]"
+  Set-Heartbeat 'pl-test' 61
+  # Case H-RL1 (red-tell, fleet #467) and H-RL3 (a weekly limit): no reading in the fixture, so the notice heals as an empty needs does.
+  # Case H-RL4 (red-tell, fleet #467): a still-rejected, fresh reading holds the heal: no rotate, no attempt counted, no human-wait.
+  # Case H-RL5 (control): an allowed reading heals. Case H-RL6 (control): a rejected reading three hours old heals.
+  foreach ($rlCase in @(
+      @{ id = 'H-RL1'; needs = $rlNeeds467; usage = $null; heals = $true },
+      @{ id = 'H-RL3'; needs = "You've hit your weekly limit"; usage = $null; heals = $true },
+      @{ id = 'H-RL4'; needs = $rlNeeds467; usage = @{ status = 'rejected'; at = $rlNowIso467 }; heals = $false },
+      @{ id = 'H-RL5'; needs = "You've hit your 5-hour limit"; usage = @{ status = 'allowed'; at = $rlNowIso467 }; heals = $true },
+      @{ id = 'H-RL6'; needs = "You've hit your 5-hour limit"; usage = @{ status = 'rejected'; at = (Get-Date).ToUniversalTime().AddHours(-3).ToString('o') }; heals = $true })) {
+    Write-Utf8 $jobPStatePath ('{"needs":"' + $rlCase.needs + '","updatedAt":"2026-01-01T00:00:00Z"}')
+    if ($rlCase.usage) {
+      Write-Utf8 "$testRoot\state\usage\latest.json" ('{"fiveHour":{"utilization":0.99,"resetsAt":1794031200},"weekly":{"utilization":0.44,"resetsAt":1794290400},"status":"' + $rlCase.usage.status + '","at":"' + $rlCase.usage.at + '"}')
+    } else { Remove-Item "$testRoot\state\usage\latest.json" -ErrorAction SilentlyContinue }
+    Write-Utf8 "$testRoot\state\watchdog\heal.json" $rlHealSeed467
+    Remove-Item "$testRoot\state\watchdog\paged.json" -ErrorAction SilentlyContinue
+    $rotateBeforeRL = @(Get-RotateCalls | Where-Object { $_ -like 'pl-test|heal:*' }).Count
+    $rlRun = Run-Watchdog
+    $rlRotates = (@(Get-RotateCalls | Where-Object { $_ -like 'pl-test|heal:*' }).Count) - $rotateBeforeRL
+    Assert-True (-not (@($rlRun.conditions) -contains 'human-wait:pl-test')) "$($rlCase.id): a rate-limit notice must not raise human-wait"
+    Assert-True (@($rlRun.newlyPaged | Where-Object { $_.key -eq 'human-wait:pl-test' }).Count -eq 0) "$($rlCase.id): a rate-limit notice must page no human-wait"
+    $rlEntry = @($rlRun.healed | Where-Object { $_.name -eq 'pl-test' })
+    if ($rlCase.heals) {
+      Assert-True ($rlRotates -eq 1) "$($rlCase.id): the notice must be healed like an empty needs"
+      Assert-True ($rlEntry.Count -eq 1 -and $rlEntry[0].ok -eq $true -and "$($rlEntry[0].reason)" -notmatch 'needs is not empty') "$($rlCase.id): the healed entry must be a successful heal"
+      $rlAttempts = @(((Get-Content "$testRoot\state\watchdog\heal.json" -Raw) | ConvertFrom-Json).'pl-test'.attempts)
+      Assert-True ($rlAttempts.Count -eq 2) "$($rlCase.id): a heal must still count as an attempt (got $($rlAttempts.Count))"
+    } else {
+      Assert-True ($rlRotates -eq 0) "$($rlCase.id): a rate-limit notice under a still-rejected reading must not be healed"
+      Assert-True ($rlEntry.Count -eq 1 -and $rlEntry[0].ok -eq $false -and "$($rlEntry[0].reason)" -eq 'not healed: rate limited, and the Usage limit reading is still rejected') "$($rlCase.id): the healed entry must say the reading is still rejected"
+      Assert-True ((Get-Content "$testRoot\state\watchdog\heal.json" -Raw) -eq $rlHealSeed467) "$($rlCase.id): no heal attempt may be recorded on this path"
+    }
+  }
+  Remove-Item "$testRoot\state\usage\latest.json" -ErrorAction SilentlyContinue
+  Remove-Item "$testRoot\state\watchdog\heal.json" -ErrorAction SilentlyContinue
+  Remove-Item "$testRoot\state\watchdog\paged.json" -ErrorAction SilentlyContinue
 
   # Case H8 (fleet #84 review #7): a session with NO heartbeat file at all reads
   # as stale for healing too (matching fleet-dead's own treatment of "never

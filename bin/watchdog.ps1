@@ -485,6 +485,7 @@ try {
     # not know at all is unclassifiable, not proof of nothing waiting, and
     # fails CLOSED exactly like an unreadable active.json or a failed planner
     # call already do.
+    # fleet #467: an escalated Stall is the owner's too, like hold and escalated: its implementing or revision record does not count.
     param($TenantName, $Tenant, $NodeExe, $LiveRoster, $LiveCount, $Cap, $WakeState)
     $activeWaitStates = @('assigned', 'implementing', 'pr-open', 'ci-wait', 'review', 'revision')
     $active = $null
@@ -494,6 +495,7 @@ try {
         $record = $prop.Value
         if ("$($record.tenant)" -ne $TenantName) { continue }
         $state = "$($record.state)"
+        if (@('implementing', 'revision') -contains $state -and $WakeState -and $WakeState.stalls -and @($WakeState.stalls.PSObject.Properties | Where-Object { $_.Name.StartsWith("stall:$($prop.Name):") -and $_.Value.escalatedAt }).Count -gt 0) { continue }
         if ($activeWaitStates -contains $state) { return $true }
         $known = Get-KnownWorkStates -NodeExe $NodeExe
         if (-not $known -or ($known -notcontains $state)) { return $true }   # unrecognized (or unverifiable): fail toward paging
@@ -975,6 +977,8 @@ try {
       # AskUserQuestion) and raises its own `human-wait` page instead of
       # healing. An unreadable job state or no daemon row to read it from is
       # NOT healed and never pages - there is nothing to relay.
+      # The CLI's rate-limit notice (Test-RateLimitNeeds, fleet #467) asks nothing: it heals once the Usage limit reading
+      # (Test-UsageStillLimited) stops saying rejected, and it is never a human-wait.
       $healJs = $null; $healJsReadOk = $false
       if ($healRow) { try { $healJs = Get-JobState $healRow.id; $healJsReadOk = $true } catch { $healJsReadOk = $false } }
       $healNeedsOk = $false; $healNeedsReason = ''; $healNeedsValue = $null
@@ -983,6 +987,9 @@ try {
       else {
         $healNeedsRaw = if ($healJs.PSObject.Properties['needs']) { "$($healJs.needs)" } else { '' }
         if ($healNeedsRaw.Trim() -eq '') { $healNeedsOk = $true }
+        elseif (Test-RateLimitNeeds $healNeedsRaw) {
+          if (Test-UsageStillLimited) { $healNeedsReason = 'rate limited, and the Usage limit reading is still rejected' } else { $healNeedsOk = $true }
+        }
         else { $healNeedsReason = "needs is not empty: $(Get-OneLine $healNeedsRaw 100)"; $healNeedsValue = $healNeedsRaw }
       }
       if (-not $healNeedsOk) {
