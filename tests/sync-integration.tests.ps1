@@ -700,22 +700,52 @@ try {
   $un = Run-Sync @('-Tenant', 'un', '-Apply')
   Assert-True ($script:lastExit -eq 0 -and $un.escalate -eq $false -and $un.kind -eq 'reconcile-held' -and $un.reconcilePr -eq 501) "a Reconcile PR the fast-forward path opens this run is pending, not escalated (exit $($script:lastExit), got $($un | ConvertTo-Json -Compress))"
   Assert-True (@(Get-Content "$($unFx.dir)\pr-create-calls.log").Count -eq 1) 'exactly one pr create on the fast-forward path'
-  # --- fleet #468: a release ahead only by commits that change no file has nothing to bring back. Same answer with or
-  # --- without -Apply, and no push attempt reaches the remote. A release commit that changes a file still pushes.
+  # --- fleet #468 (ruling 3): a tip with no file different from the default branch is answered quietly when the ruleset
+  # --- will not take it, and fast-forwarded as today when it will. EQ6 is F7 above: a file-changing tip that the remote
+  # --- refuses with no mocks is sync-refused, exit 2.
+  $rulesTestReview = '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"fleet-review"}]}}]'
+  $quiet = 'does not accept its tip'
+  # EQ1: the tip has neither required status: answered quietly, and no push is attempted.
   $eq1 = New-FfFixture 'eq1' 'Required status check "fleet-review" is expected.' -Empty
+  Set-MockApi $eq1 $rulesTestReview '{"state":"pending","total_count":0,"statuses":[]}' $noRuns
   $env:MOCK_GH_DIR = $eq1.dir
   $q1 = Run-Sync @('-Tenant', 'eq1', '-Apply')
-  Assert-True ($script:lastExit -eq 0 -and $q1.synced -eq $false -and "$($q1.reason)" -match 'adds no content' -and -not $q1.escalate) "a same-tree release must exit 0 without escalating (exit $($script:lastExit), got $($q1 | ConvertTo-Json -Compress))"
-  Assert-True (-not (Test-Path "$($eq1.dir)\hook-attempts.log")) 'a same-tree release must not attempt a push'
+  Assert-True ($script:lastExit -eq 0 -and $q1.synced -eq $false -and "$($q1.reason)" -match 'adds no content' -and "$($q1.reason)" -match $quiet -and -not $q1.escalate) "EQ1: a same-tree tip without its required statuses is answered quietly, exit 0 (exit $($script:lastExit), got $($q1 | ConvertTo-Json -Compress))"
+  Assert-True (-not (Test-Path "$($eq1.dir)\hook-attempts.log")) 'EQ1: no push is attempted'
+  # EQ2: the ruleset lookups are unreadable and the remote refuses: one attempt, the same quiet answer, no memo, no PR.
   $eq2 = New-FfFixture 'eq2' 'Required status check "fleet-review" is expected.' -Empty
+  Set-MockApi $eq2 $null $null $null
   $env:MOCK_GH_DIR = $eq2.dir
-  $q2 = Run-Sync @('-Tenant', 'eq2')
-  Assert-True ($script:lastExit -eq 0 -and $q2.synced -eq $false -and "$($q2.reason)" -match 'adds no content' -and -not $q2.escalate) "a dry run of a same-tree release gives the same answer (exit $($script:lastExit), got $($q2 | ConvertTo-Json -Compress))"
-  Assert-True ("$($q2 | ConvertTo-Json -Compress)" -notmatch 'wouldFastForward') 'a dry run of a same-tree release must not report wouldFastForward'
-  $eq3 = New-FfFixture 'eq3'
+  $q2 = Run-Sync @('-Tenant', 'eq2', '-Apply')
+  Assert-True ($script:lastExit -eq 0 -and $q2.synced -eq $false -and "$($q2.reason)" -match $quiet -and -not $q2.escalate) "EQ2: a refused same-tree push is answered quietly after the refusal, exit 0 (exit $($script:lastExit), got $($q2 | ConvertTo-Json -Compress))"
+  Assert-True ((Get-LineCount "$($eq2.dir)\hook-attempts.log") -eq 1) 'EQ2: exactly one push attempt is logged'
+  Assert-True (-not (Test-Path "$testRoot\state\sentinel\sync-last-eq2.json")) 'EQ2: no evidence memo is written'
+  Assert-True (-not (Test-Path "$($eq2.dir)\pr-create-calls.log")) 'EQ2: no reconciliation PR is created'
+  # EQ3: every required status is successful on the tip and the remote accepts it: pushed, as today.
+  $eq3 = New-FfFixture 'eq3' -Empty
+  Set-MockApi $eq3 $rulesThree '{"state":"success","total_count":2,"statuses":[{"context":"test-build","state":"success"},{"context":"fleet-review","state":"success"}]}' '{"total_count":1,"check_runs":[{"id":1,"name":"guards","status":"completed","conclusion":"success","started_at":"2026-09-30T10:00:00Z"}]}'
   $env:MOCK_GH_DIR = $eq3.dir
   $q3 = Run-Sync @('-Tenant', 'eq3', '-Apply')
-  Assert-True ($script:lastExit -eq 0 -and $q3.synced -eq $true) "a release that changes a file is pushed with no ruleset mock (exit $($script:lastExit), got $($q3 | ConvertTo-Json -Compress))"
+  Assert-True ($script:lastExit -eq 0 -and $q3.synced -eq $true) "EQ3: a same-tree tip with its required statuses green is pushed (exit $($script:lastExit), got $($q3 | ConvertTo-Json -Compress))"
+  Assert-True ((Invoke-Git @('--git-dir', "$testRoot\remote-eq3.git", 'rev-parse', 'main')).Trim() -eq $eq3.sha) 'EQ3: the remote default branch now holds the release tip'
+  # EQ4: the ruleset requires no status check: nothing to wait for, so pushed as today.
+  $eq4 = New-FfFixture 'eq4' -Empty
+  Set-MockApi $eq4 '[{"type":"deletion"}]' '{"state":"pending","total_count":0,"statuses":[]}' $noRuns
+  $env:MOCK_GH_DIR = $eq4.dir
+  $q4 = Run-Sync @('-Tenant', 'eq4', '-Apply')
+  Assert-True ($script:lastExit -eq 0 -and $q4.synced -eq $true) "EQ4: a same-tree tip under a ruleset with no required check is pushed (exit $($script:lastExit), got $($q4 | ConvertTo-Json -Compress))"
+  Assert-True ((Invoke-Git @('--git-dir', "$testRoot\remote-eq4.git", 'rev-parse', 'main')).Trim() -eq $eq4.sha) 'EQ4: the remote default branch now holds the release tip'
+  # EQ5: a dry run answers as origin/master does: wouldFastForward and dryRun, no push.
+  $eq5 = New-FfFixture 'eq5' -Empty
+  $q5 = Run-Sync @('-Tenant', 'eq5')
+  Assert-True ($script:lastExit -eq 0 -and $q5.dryRun -eq $true -and $q5.wouldFastForward -eq 1 -and $q5.synced -eq $false) "EQ5: a dry run of a same-tree tip still reports wouldFastForward (exit $($script:lastExit), got $($q5 | ConvertTo-Json -Compress))"
+  # EQ7: the remote refuses the same-tree tip for an unexplained reason: the same quiet answer, no escalation.
+  $eq7 = New-FfFixture 'eq7' 'Cannot update this protected ref.' -Empty
+  Set-MockApi $eq7 $null $null $null
+  $env:MOCK_GH_DIR = $eq7.dir
+  $q7 = Run-Sync @('-Tenant', 'eq7', '-Apply')
+  Assert-True ($script:lastExit -eq 0 -and $q7.synced -eq $false -and "$($q7.reason)" -match $quiet -and -not $q7.escalate) "EQ7: an unexplained refusal of a same-tree tip is answered quietly, exit 0 (exit $($script:lastExit), got $($q7 | ConvertTo-Json -Compress))"
+  Assert-True ((Get-LineCount "$($eq7.dir)\hook-attempts.log") -eq 1) 'EQ7: exactly one push attempt is logged'
   $env:PATH = "$testRoot\mock-bin;$oldPath"
   Remove-Item Env:MOCK_REC_DIR, Env:MOCK_GH_DIR -ErrorAction SilentlyContinue
 

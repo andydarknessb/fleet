@@ -314,6 +314,17 @@ test('D6: an active.json that cannot be read keeps the open-PR fact unreadable (
   assert.match(g.errors.openPrs, /no records object/);
 });
 
+test('D7: a full page with a fleet PR but not the PR of the hold record cannot prove that record PR is closed (fleet #468)', () => {
+  const root = tenantRoot();
+  setWatermark(root, WATERMARK);
+  writeJson(root, 'state/work/active.json', { schemaVersion: 1, records: { 'endzone:issue-9': { tenant: 'endzone', issue: 9, state: 'hold', github: { prNumber: 44 } } } });
+  const full = Array.from({ length: 99 }, (_, index) => ({ number: index + 1000, isDraft: false, headRefName: `hotfix/${index + 1}` }));
+  full.push({ number: 300, isDraft: false, headRefName: 'fleet/selfhost-plan' });
+  const capped = gatherFor(root, () => JSON.stringify(full));
+  assert.equal(capped.facts.openPrs, null);
+  assert.match(capped.errors.openPrs, /gh pr list hit its limit; cannot prove no fleet PR/);
+});
+
 // --- the snapshot the watchdog writes and Rotation and the Sentinel read ------------------------
 
 function quietGather() { return { facts: { ...QUIET }, errors: {} }; }

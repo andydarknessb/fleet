@@ -155,10 +155,12 @@ function gatherTenantFacts({ root, tenant, now, runner = execFileSync } = {}) {
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 60000, maxBuffer: 16 * 1024 * 1024 })));
     const prefix = config.branchPrefix || 'fleet/';
     const fleet = listed.filter((pr) => String(pr.headRefName || '').startsWith(prefix));
-    if (fleet.length === 0 && listed.length >= PR_LIST_LIMIT) throw new Error('gh pr list hit its limit; cannot prove no fleet PR');
     // fleet #468: a fleet/ PR counts only for a Work record of this tenant: its prNumber, or its issue in the branch name.
     const mine = tenantRecords(needRecords(), tenant);
-    return fleet.filter((pr) => mine.some((r) => Number(r.github && r.github.prNumber) === Number(pr.number) || pr.headRefName.startsWith(prefix + r.issue + '-'))).length;
+    const matched = fleet.filter((pr) => mine.some((r) => Number(r.github && r.github.prNumber) === Number(pr.number) || pr.headRefName.startsWith(prefix + r.issue + '-')));
+    // The limit guard judges the matched list: a full page without the record's PR cannot prove that PR is closed.
+    if (matched.length === 0 && listed.length >= PR_LIST_LIMIT) throw new Error('gh pr list hit its limit; cannot prove no fleet PR');
+    return matched.length;
   });
   read('escalations', () => tenantRecords(needRecords(), tenant).filter((record) => record.state === 'escalated').length);
   read('inFlight', () => tenantRecords(needRecords(), tenant).filter((record) => !NOT_IN_FLIGHT.includes(String(record.state))).length);

@@ -74,3 +74,14 @@ project lead naming the hold, at most once per hold per 24 hours. An exclusion
 can release itself (an expiry, a ledger event, or the issue it waits on
 closing); a skip-file entry cannot, so the lead is told. Implemented by fleet
 #406.
+
+## Amendment 2026-12-23 - only a Work record's pull request keeps a tenant awake (fleet #468)
+
+The open-pull-request condition counted every open pull request on a `fleet/`
+branch. The owner's own PR on such a branch, with no Work record, kept statelite
+awake from 2026-11-19 to 2026-12-23. The condition now counts a pull request
+only when the tenant has a Work record for it: the record's `github.prNumber`,
+or the record's issue in the branch name. A record in flight is already counted
+by its own condition, so this one adds the pull requests of records on hold. A
+pull request whose record was abandoned no longer keeps the tenant awake; the
+lead closes it when it abandons the record. Implemented by fleet #468.
