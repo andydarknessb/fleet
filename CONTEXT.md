@@ -149,9 +149,13 @@ one, never a repeat.
 _Avoid_: alert, error, blocker, "off the rails", hold or holding (a parked PR)
 
 **Resolution**:
-A Work record leaving `escalated` or `hold`. It wakes the project lead (the
-Arbiter, for an escalation it raised), who carries it down the reporting
-line.
+A Work record leaving `escalated` or `hold`. It wakes the project lead, who
+carries it down the reporting line, except that a resolution raised by a `pe-`
+session wakes the triage seat instead, and a move into `ci-wait` wakes no lead.
+The Arbiter raises no Work-record escalation: its escalation is a Verdict
+(`triage.js verdict --kind escalated`), and the owner's answer puts the ticket
+back on the triage frontier only as an `Approved` or `Re-propose` comment, or a
+changed body. Any other comment does not.
 _Avoid_: unblock, release
 
 **Reporting line**:

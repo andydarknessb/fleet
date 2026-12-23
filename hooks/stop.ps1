@@ -64,7 +64,8 @@ if (-not $t) { Stop-Now 'no tenant file' }
 # --- unreadable frontier stops the session (fail closed), never "frontier empty".
 # --- The Arbiter (ADR 0017; the one triage seat since fleet #471) reads it twice: --role arbiter for proposals
 # --- awaiting a Verdict, then the triage frontier itself.
-if ($role -in @('principal', 'arbiter')) {
+if ($role -eq 'principal') { Stop-Now 'the Principal role is retired (fleet #471, one-pass triage): the Arbiter is the triage seat. Do no triage work; this session is to be retired' }
+if ($role -eq 'arbiter') {
   $triageNode = $null
   if ($env:FLEET_NODE_PATH) { if (Test-Path -LiteralPath $env:FLEET_NODE_PATH -PathType Leaf) { $triageNode = $env:FLEET_NODE_PATH } }
   else { $triageCmd = Get-Command node -ErrorAction SilentlyContinue; if ($triageCmd) { $triageNode = $triageCmd.Source } }
@@ -103,15 +104,16 @@ if ($role -in @('principal', 'arbiter')) {
     $returned = @($eligible | Where-Object { $_.kind -eq 'returned' } | ForEach-Object { "#$($_.number)" })
     $escalations = @($eligible | Where-Object { $_.kind -eq 'escalation' } | ForEach-Object { "#$($_.number)" })
     $proposeNow = @($frontierOut.proposeNow | ForEach-Object { "#$_" })
+    $afterRecord = if ($role -eq 'arbiter' -and -not $seatNote) { "decide it with 'node $home_\bin\triage.js verdict', and take the next one; stop when these are done" } else { 'then stop' }
     $proposeVerb = if ($role -eq 'arbiter') { 'triage (propose, record, then decide through the verdict door)' } else { 'propose triage for' }
     $parts = @()
     if ($approvals.Count -gt 0) { $parts += "finalize approved or endorsed $($approvals -join ', ')" }
     if ($returned.Count -gt 0) { $parts += "re-propose returned $($returned -join ', ') (supersede, answer each numbered reason)" }
     if ($escalations.Count -gt 0) { $parts += "rule on escalation(s) $($escalations -join ', ')" }
     if ($proposeNow.Count -gt 0) { $parts += "$proposeVerb $($proposeNow -join ', ') (at most $($frontierOut.cap) this turn of $($frontierOut.counts.tickets) waiting)" }
-    Continue-With "triage frontier: $($parts -join '; '). Post on the issue first, record it with 'node $home_\bin\triage.js record', then stop; the next turn re-reads the frontier.$seatNote"
+    Continue-With "triage frontier: $($parts -join '; '). Post on the issue first, record it with 'node $home_\bin\triage.js record', $afterRecord; the next turn re-reads the frontier.$seatNote"
   }
-  Stop-Now "triage frontier empty (issues=$($frontierOut.counts.issues), skipped=$(@($frontierOut.skipped).Count), consumed through $($frontierOut.consumedThrough));$seatNote the watchdog wakes you"
+  Stop-Now "triage frontier empty (issues=$($frontierOut.counts.issues), skipped=$(@($frontierOut.skipped).Count), consumed through $($frontierOut.consumedThrough)); the watchdog wakes you.$seatNote"
 }
 
 try { $checkPolicy = Get-TenantCheckPolicy $t } catch { Stop-Now "invalid tenant check policy: $($_.Exception.Message)" }

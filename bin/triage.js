@@ -80,12 +80,17 @@ function verdictOf(comment, fleetIdentity) {
 }
 
 // The newest Verdict comment of `issue` created after `after` (an ISO time), with its decoded kind; null when none.
-function newestVerdict(issue, fleetIdentity, after = '') {
+// The fleet identity's newest `## Verdict` after a proposal. A proposal found in the thread by its comment URL is matched by
+// position (the thread is in creation order), never by time: this host's clock and GitHub's can differ, and a Verdict posted
+// seconds after its proposal must not look older. Without that comment, the time comparison is the fallback.
+function newestVerdict(issue, fleetIdentity, after = '', proposalCommentUrl = '') {
+  const proposalAt = proposalCommentUrl ? issue.comments.findIndex((comment) => comment.url === proposalCommentUrl) : -1;
   let found = null;
-  for (const comment of issue.comments) {
-    const verdict = comment.createdAt > after ? verdictOf(comment, fleetIdentity) : null;
+  issue.comments.forEach((comment, index) => {
+    const answers = proposalAt >= 0 ? index > proposalAt : comment.createdAt > after;
+    const verdict = answers ? verdictOf(comment, fleetIdentity) : null;
     if (verdict) found = { ...verdict, comment };
-  }
+  });
   return found;
 }
 
@@ -716,11 +721,11 @@ function selectTriageFrontier({ issues = [], ownerLogin, fleetIdentity = null, r
       continue;
     }
 
-    // 0c. (ADR 0017) An Endorsement with edits is the Principal's to finalize at once; an exact Endorsement is the finalize
+    // 0c. (ADR 0017) An Endorsement with edits is the seat's to finalize at once; an exact Endorsement is the finalize
     // script's, and returns here once its claim is older than CLAIM_EXPIRY_MINUTES with no finalized row (the script died), or at once
     // when the script has DECLINED it (#305): the owner spoke after the Verdict with no Ruling, or the same gate the script runs fails. As for an Approval, the marker must still stand.
     if (row && row.outcome && ['endorsed', 'endorsed-with-edits'].includes(row.outcome.kind) && !row.finalized && labels.has(marker)) {
-      const verdict = newestVerdict(issue, fleetIdentity, row.proposed ? row.proposed.at : '');
+      const verdict = newestVerdict(issue, fleetIdentity, row.proposed ? row.proposed.at : '', row.proposed ? row.proposed.commentUrl : '');
       let declined = null;
       if (row.outcome.kind === 'endorsed' && verdict && verdict.exact && !issue.comments.some((comment) => comment.createdAt > verdict.comment.createdAt && RULING_HEADING_RE.test(comment.body))) {
         if (ownerComments.some((comment) => comment.createdAt > verdict.comment.createdAt)) declined = 'owner-commented-after-approval';
@@ -729,11 +734,11 @@ function selectTriageFrontier({ issues = [], ownerLogin, fleetIdentity = null, r
           if (failure) declined = failure.detail ? `${failure.code}: ${failure.detail}` : failure.code;
         }
       }
-      if (declined && (issue.labels.some((label) => NEVER_FINALIZED_LABELS.includes(label)) || held.has(issue.number))) { skipped.push({ number: issue.number, reason: 'endorsed, then put on hold; waiting on Cory' }); continue; }   // a hold the script would honor is not the Principal's to override
+      if (declined && (issue.labels.some((label) => NEVER_FINALIZED_LABELS.includes(label)) || held.has(issue.number))) { skipped.push({ number: issue.number, reason: 'endorsed, then put on hold; waiting on Cory' }); continue; }   // a hold the script would honor is not the seat's to override
       if (row.outcome.kind === 'endorsed-with-edits' || declined || new Date(at).getTime() - new Date(row.outcome.at).getTime() > CLAIM_EXPIRY_MINUTES * 60000) {
         // The owner commented after the Endorsement (the door's row comes just before its Verdict comment): his words may carry the edits.
         const spokeAfter = ownerComments.filter((comment) => comment.createdAt > (verdict ? verdict.comment.createdAt : row.outcome.at)).pop();
-        endorsements.push({ kind: 'endorsement', ...(spokeAfter ? { ownerCommentUrl: spokeAfter.url } : {}), number: issue.number, title: issue.title, url: issue.url, commentUrl: verdict ? verdict.comment.url : (row.outcome.commentUrl || null), at: row.outcome.at, withEdits: row.outcome.kind === 'endorsed-with-edits', bodyChanged: issue.bodyHash !== row.proposed.bodyHash, edits: row.outcome.edits || null, by: row.outcome.actor || ARBITER_ACTOR, startAt: 'ruling', reason: (row.outcome.kind === 'endorsed-with-edits' ? 'Arbiter endorsed with edits; finalizing belongs to the Principal' : declined ? `finalize script declined (${declined})` : `Arbiter endorsement older than ${CLAIM_EXPIRY_MINUTES} minutes without a finalized row`) + '; the outcome row is already the claim made by the Arbiter, so skip the claim step: post the Ruling only if none is newer than the Verdict, apply the labels, record finalized' });
+        endorsements.push({ kind: 'endorsement', ...(spokeAfter ? { ownerCommentUrl: spokeAfter.url } : {}), number: issue.number, title: issue.title, url: issue.url, commentUrl: verdict ? verdict.comment.url : (row.outcome.commentUrl || null), at: row.outcome.at, withEdits: row.outcome.kind === 'endorsed-with-edits', bodyChanged: issue.bodyHash !== row.proposed.bodyHash, edits: row.outcome.edits || null, by: row.outcome.actor || ARBITER_ACTOR, startAt: 'ruling', reason: (row.outcome.kind === 'endorsed-with-edits' ? 'Arbiter endorsed with edits; finalizing it by hand is the Arbiter\'s own next step (fleet #471)' : declined ? `finalize script declined (${declined})` : `Arbiter endorsement older than ${CLAIM_EXPIRY_MINUTES} minutes without a finalized row`) + '; the outcome row is already the claim made by the Arbiter, so skip the claim step: post the Ruling only if none is newer than the Verdict, apply the labels, record finalized' });
         continue;
       }
     }
@@ -750,7 +755,7 @@ function selectTriageFrontier({ issues = [], ownerLogin, fleetIdentity = null, r
     // 1b. (ADR 0017) An open proposal the Arbiter Returned: supersede it and propose again, one reason at a time. A second
     // Return is not possible (the door refuses it), so this item appears once per proposal.
     if (proposed && !row.outcome && row.returned) {
-      const verdict = newestVerdict(issue, fleetIdentity, proposed.at);
+      const verdict = newestVerdict(issue, fleetIdentity, proposed.at, proposed.commentUrl);
       returns.push({ kind: 'returned', number: issue.number, title: issue.title, url: issue.url, commentUrl: verdict && verdict.kind === 'returned' ? verdict.comment.url : (row.returned.commentUrl || null), at: row.returned.at, reasons: row.returned.reasons || null, bodyHash: issue.bodyHash, reason: 'Arbiter returned the proposal; supersede it and post one new proposal answering each reason' });
       continue;
     }
@@ -934,13 +939,15 @@ function verdictBlockers({ issue, row, config = DEFAULT_CONFIG, owner, fleetIden
   const fail = (code, detail) => failures.push({ code, detail });
   const proposed = row && row.proposed ? row.proposed : null;
   if (!proposed || row.outcome) { fail('no-open-proposal', row && row.outcome ? `outcome ${row.outcome.kind} already recorded at ${row.outcome.at}` : 'no open proposal in the ledger'); return failures; }
-  if (row.returned) fail('no-open-proposal', `the proposal was returned at ${row.returned.at}; the Principal supersedes it and proposes again`);
+  if (row.returned) fail('no-open-proposal', `the proposal was returned at ${row.returned.at}; the Arbiter supersedes it and proposes again`);
   const labels = new Set(issue.labels);
   if (!labels.has(config.markerLabel)) fail('labels', `issue #${issue.number} does not carry ${config.markerLabel}`);
   const hold = heldIn(held, issue.number) || (issue.labels.find((label) => NEVER_FINALIZED_LABELS.includes(label)) ? `carries ${issue.labels.filter((label) => NEVER_FINALIZED_LABELS.includes(label)).join(', ')}` : null);
   if (hold) fail('held', hold);
   if (issue.bodyHash !== proposed.bodyHash) fail('body-changed', `the issue body changed since the proposal at ${proposed.at}`);
-  const spoke = issue.comments.find((comment) => comment.author === owner && comment.createdAt > proposed.at && OWNER_SPOKE_RES.some((re) => re.test(comment.body)));
+  // The owner's words after this proposal: by thread position when its comment is in the thread (as newestVerdict), else by time.
+  const proposalAt = issue.comments.findIndex((comment) => comment.url === proposed.commentUrl);
+  const spoke = issue.comments.find((comment, index) => comment.author === owner && (proposalAt >= 0 ? index > proposalAt : comment.createdAt > proposed.at) && OWNER_SPOKE_RES.some((re) => re.test(comment.body)));
   if (spoke) fail('owner-spoke', `${owner} commented ${String(spoke.body).trim().split(/\s+/)[0]} at ${spoke.createdAt}, after the proposal`);
   return failures;
 }
@@ -960,7 +967,7 @@ function selectArbiterFrontier({ issues = [], ownerLogin, fleetIdentity = null, 
     if (!row || !row.proposed || row.outcome) continue;   // not an open proposal: nothing for the Arbiter to say
     const proposed = row.proposed;
     const failures = verdictBlockers({ issue, row, config, owner, fleetIdentity, held });
-    if (!failures.length && newestVerdict(issue, fleetIdentity, proposed.at)) failures.push({ code: 'verdict-posted', detail: 'a Verdict comment from the fleet identity is newer than the proposal' });
+    if (!failures.length && newestVerdict(issue, fleetIdentity, proposed.at, proposed.commentUrl)) failures.push({ code: 'verdict-posted', detail: 'a Verdict comment from the fleet identity is newer than the proposal' });
     if (failures.length) { skipped.push({ number: issue.number, reason: `${failures[0].code}: ${failures[0].detail}` }); continue; }
     // fleet #362: a stale-premise restatement's Verdict is the line its lead waits on, as an escalation's is. fleet #366: so is any
     // proposal's with a lead's hold under it.
@@ -1049,7 +1056,7 @@ function verdictDoor({ root, tenant, issue: issueValue, kind, text = '', edits, 
   const kept = row && row.proposed ? (kind === 'returned' ? row.returned : (row.outcome && row.outcome.kind === kind ? row.outcome : null)) : null;
   if (kept && kept.actor === ARBITER_ACTOR) {
     const present = loadFound();
-    if (present && present.bodyHash === kept.bodyHash && !newestVerdict(present, fleetIdentity, row.proposed.at)) {
+    if (present && present.bodyHash === kept.bodyHash && !newestVerdict(present, fleetIdentity, row.proposed.at, row.proposed.commentUrl)) {
       postVerdict(kept);
       return { tenant: String(tenant), issue: number, kind, at, source: fixture ? 'fixture' : 'github', recorded: true, commented: true, paged: false, recovered: true, entry: kept };
     }
@@ -1470,7 +1477,7 @@ function runFinalize({ root, tenant, tenantConfigPath, fixture, outboxPath, now,
     if (!row || !row.proposed || !row.outcome || row.outcome.kind !== 'endorsed' || row.finalized) continue;
     const leave = (reason, detail) => left.push(detail ? { issue: issue.number, reason, detail } : { issue: issue.number, reason });
     try {
-      const verdict = newestVerdict(issue, fleetIdentity, row.proposed.at);
+      const verdict = newestVerdict(issue, fleetIdentity, row.proposed.at, row.proposed.commentUrl);
       if (!verdict) { leave('no-verdict', 'the endorsement is recorded but no Verdict comment from the fleet identity follows the proposal'); continue; }
       if (!verdict.exact) { leave('not-exact-endorsement'); continue; }   // clause 2
       const decided = verdict.comment;
