@@ -104,7 +104,7 @@ if ($role -eq 'arbiter') {
     $returned = @($eligible | Where-Object { $_.kind -eq 'returned' } | ForEach-Object { "#$($_.number)" })
     $escalations = @($eligible | Where-Object { $_.kind -eq 'escalation' } | ForEach-Object { "#$($_.number)" })
     $proposeNow = @($frontierOut.proposeNow | ForEach-Object { "#$_" })
-    $afterRecord = if ($role -eq 'arbiter' -and -not $seatNote) { "decide it with 'node $home_\bin\triage.js verdict', and take the next one; stop when these are done" } else { 'then stop' }
+    $afterRecord = if ($role -eq 'arbiter' -and -not $seatNote -and ($proposeNow.Count + $escalations.Count + $returned.Count) -gt 0) { "decide it with 'node $home_\bin\triage.js verdict', and take the next one; stop when these are done" } else { 'then stop' }
     $proposeVerb = if ($role -eq 'arbiter') { 'triage (propose, record, then decide through the verdict door)' } else { 'propose triage for' }
     $parts = @()
     if ($approvals.Count -gt 0) { $parts += "finalize approved or endorsed $($approvals -join ', ')" }

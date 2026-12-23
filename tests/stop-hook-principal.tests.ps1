@@ -135,6 +135,16 @@ try {
   Assert-True ($stopped9 -match 'triage frontier empty' -and $stopped9.Contains('); the watchdog wakes you. The Arbiter is suspended (state/flags/arbiter-suspended-test stands; only Cory removes it)')) "the suspended empty-frontier stop text must read '); the watchdog wakes you.' then the suspension note (got $stopped9)"
   Remove-Item "$testRoot\state\flags\arbiter-suspended-test"
 
+  # Case 10 (fleet #471, addendum C): the frontier holds one approval and nothing to propose, escalate or return. The Arbiter is told
+  # to finalize it and then stop; it is not told to decide through the door (there is nothing of its own to decide).
+  Write-Utf8 $fixture '[{"number":710,"title":"Proposed","url":"https://github.com/owner/repo/issues/710","body":"Body of the ticket","createdAt":"2026-09-02T00:00:00.000Z","labels":["triage-proposed"],"assignees":[],"comments":[{"id":"p710","url":"https://x/p710","author":"fleet-bot","body":"## Triage proposal (advisory)","createdAt":"2026-09-10T00:00:00.000Z"},{"id":"a710","url":"https://x/a710","author":"cory-owner","body":"Approved","createdAt":"2026-09-10T00:05:00.000Z"}]}]'
+  $out10 = Run-Stop -Name 'ar-test' -Role 'arbiter'
+  Assert-True ($lastExit -eq 2) "an approval to finalize must continue the arbiter: exit $lastExit :: $out10"
+  $reason10 = (Get-Continue -Name 'ar-test').continuedBecause
+  Assert-True ($reason10.Contains('finalize approved or endorsed #710')) "the continuation must name the approval to finalize (got $reason10)"
+  Assert-True ($reason10 -match "record it with 'node .{0,200}record', then stop; the next turn re-reads the frontier") "with only an approval the arbiter is told ', then stop;' (got $reason10)"
+  Assert-True ($reason10 -notmatch "decide it with") "with only an approval the arbiter is not told to decide through the door (got $reason10)"
+
   Write-Output 'stop hook principal tests passed'
 } finally {
   foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
