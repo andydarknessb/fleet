@@ -1,0 +1,303 @@
+<#
+.SYNOPSIS  Fleet #477 (ADR 0017 Amendment 2026-12-23): the daily model canary.
+  1. Reads the models page (-PageUrl) and takes its newest exact opus and sonnet ids (`node bin/models.js newest`).
+     A network error, a timeout or a 5xx is page-unreadable (exit 0, retried tomorrow). A 4xx, or a page that lists
+     no opus or no sonnet id, is page-changed (exit 2): the page moved and the canary would otherwise stay silent.
+  2. Each family whose page id is newer than config/models.json of the checkout gets its own pass (ruling 13). The
+     duplicate guard (a PR on fleet/model-<id> in any state, or an open issue naming model-canary and <id>) ends that
+     pass as duplicate, with no probe.
+  3. Probes the id through the fleet's CLI at each effort the family's roles use (agents/*.md effort:, plus each valid
+     roleEffort a tenants/*.json sets for those roles): `claude -p --model <id> --effort <e> ...` from an empty scratch
+     directory, the prompt on stdin. A probe passes when it exits 0, is_error is false and modelUsage is keyed by <id>.
+  4. Every probe passed: a PR from a detached worktree off <Remote>/<Branch>, branch fleet/model-<id>, that changes
+     config/models.json and the model: line of that family's role files (`node bin/models.js sync`) and nothing else.
+     Any probe failed: one issue, no branch. A failed step exits 2 and the other family is still tried.
+  -DryRun probes and prints; nothing is pushed or posted. Never merges. Prints one JSON line
+  { outcome, dryRun, page, families, detail, at }; exit 0 for a verdict, 2 when a step could not run.
+#>
+[CmdletBinding()]
+param(
+  [switch]$DryRun,
+  [string]$FleetHome = '',
+  [string]$GhExe = 'gh',
+  [string]$GitExe = 'git',
+  [string]$NodeExe = 'node',
+  [string]$ClaudeExe = '',                  # default Resolve-ClaudeCli (bin/_common.ps1)
+  [string]$PageUrl = 'https://platform.claude.com/docs/en/about-claude/models/overview.md',
+  [string]$PageFile = '',                   # tests: read the page from this file, no fetch
+  [int]$PageStatus = 0,                     # tests: pretend the fetch answered with this HTTP status
+  [string]$Remote = 'origin',
+  [string]$Branch = 'master',
+  [string]$Repo = '',                       # owner/name for gh; derived from gh when empty
+  [int]$ProbeTimeoutSec = 180
+)
+$ErrorActionPreference = 'Continue'
+if (-not $FleetHome) { $FleetHome = Split-Path -Parent $PSScriptRoot }
+# _common.ps1 sets $script:FleetHome to its own checkout, which is this script's $FleetHome too: keep the caller's.
+$fleetHomeArg = $FleetHome
+. "$PSScriptRoot\_common.ps1"
+$FleetHome = $fleetHomeArg
+$modelsJs = Join-Path $FleetHome 'bin\models.js'
+$scratchOut = Join-Path ([IO.Path]::GetTempPath()) ('fleet-model-canary-out-' + [guid]::NewGuid().ToString('N'))   # bodies, stderr, page
+[IO.Directory]::CreateDirectory($scratchOut) | Out-Null
+$result = [ordered]@{ outcome = $null; dryRun = [bool]$DryRun; page = $null; families = @(); detail = $null; at = (Get-Date).ToUniversalTime().ToString('o') }
+$ghRepo = if ($Repo) { @('--repo', $Repo) } else { @() }
+$failOutcomes = @('claude-missing', 'gh-failed', 'worktree-failed', 'edit-failed', 'push-failed', 'pr-failed', 'issue-failed', 'family-failed')
+
+function Remove-Secret { param([string]$Text) ($Text -replace 'sk-[A-Za-z0-9_\-]{8,}', '<REDACTED>' -replace '(?i)(bearer|token|key)(["'':= ]+)[A-Za-z0-9_\-\.]{16,}', '$1$2<REDACTED>') }
+function Finish { param([string]$Outcome, [string]$Detail = $null, [int]$Code = 0)
+  Remove-Item -LiteralPath $scratchOut -Recurse -Force -ErrorAction SilentlyContinue
+  $result.outcome = $Outcome
+  if ($Detail) { $result.detail = ((Remove-Secret $Detail) -replace '\s+', ' ').Trim() }
+  Write-Output ([pscustomobject]$result | ConvertTo-Json -Compress -Depth 8)
+  exit $Code
+}
+# stdout only is returned (a notice on stderr must not read as a result); stderr lands in $script:exeErr.
+function Exe { param([string]$Exe, [string[]]$ArgList, [string]$Dir = $null)
+  $errFile = Join-Path $scratchOut 'stderr.txt'
+  $out = if ($Dir) { & $Exe -C $Dir @ArgList 2>$errFile } else { & $Exe @ArgList 2>$errFile }
+  $script:exeExit = $LASTEXITCODE
+  $script:exeErr = Remove-Secret ("$(Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue)".Trim())
+  return (@($out | ForEach-Object { "$_" }) -join "`n").Trim()
+}
+function Last-Json { param([string]$Text) $lines = @("$Text" -split "`n"); for ($i = $lines.Count - 1; $i -ge 0; $i--) { try { $o = $lines[$i] | ConvertFrom-Json; if ($o -is [pscustomobject]) { return $o } } catch {} }; return $null }
+
+# The family of an exact opus or sonnet id, or '' (haiku and every other id is never proposed).
+function Get-IdFamily { param([string]$Id) if ("$Id" -match '^claude-(opus|sonnet)-\d{1,2}(-\d{1,2})?$') { return $Matches[1] }; return '' }
+
+# The agents/*.md whose frontmatter model: is an exact opus or sonnet id: file, name, family, model, effort.
+function Get-RoleFiles { param([string]$Root)
+  $out = @()
+  foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $Root 'agents') -Filter '*.md' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+    $lines = @(Get-Content -LiteralPath $f.FullName -Encoding UTF8)
+    if ($lines.Count -lt 2 -or $lines[0].Trim() -ne '---') { continue }
+    $model = ''; $effort = ''
+    for ($i = 1; $i -lt $lines.Count -and $lines[$i].Trim() -ne '---'; $i++) {
+      if (-not $model -and $lines[$i] -match '^model:\s*(\S+)') { $model = $Matches[1] }
+      if (-not $effort -and $lines[$i] -match '^effort:\s*(\S+)') { $effort = $Matches[1] }
+    }
+    $family = Get-IdFamily $model
+    if ($family) { $out += [pscustomobject]@{ file = "agents/$($f.Name)"; name = $f.BaseName; family = $family; model = $model; effort = $effort } }
+  }
+  return $out
+}
+
+# The efforts a family's probes run at: the distinct effort: of its role files, and each roleEffort a tenant sets for one of
+# those roles when Test-LaunchEffort accepts it (launch.ps1 applies that override). '' is one probe with no --effort.
+function Get-FamilyEfforts { param([string]$Family, $Roles)
+  $mine = @($Roles | Where-Object { $_.family -eq $Family })
+  $efforts = @($mine | Where-Object { $_.effort } | ForEach-Object { $_.effort })
+  foreach ($tf in @(Get-ChildItem -LiteralPath (Join-Path $FleetHome 'tenants') -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+    $t = $null
+    try { $t = Get-Content -LiteralPath $tf.FullName -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+    if (-not $t -or -not $t.roleEffort) { continue }
+    foreach ($role in $mine) {
+      $prop = $t.roleEffort.PSObject.Properties[$role.name]
+      if ($prop -and (Test-LaunchEffort "$($prop.Value)")) { $efforts += "$($prop.Value)" }
+    }
+  }
+  $unique = @($efforts | Select-Object -Unique)
+  if ($unique.Count) { return $unique }
+  return @('')
+}
+
+function Get-CliVersion {
+  $v = "$((Invoke-BoundedExe -FilePath $ClaudeExe -ArgumentList @('--version') -TimeoutSec 60 -Name 'claude --version').stdout)".Trim()
+  if ($v) { return $v }
+  return 'version unknown'
+}
+
+function Get-ProbeTable { param($Probes)
+  $rows = @('| effort | result | reported model | cost |', '| --- | --- | --- | --- |')
+  foreach ($p in @($Probes)) {
+    $effort = if ($p.effort) { $p.effort } else { 'default' }
+    $names = @($p.modelUsage | Where-Object { $_ })
+    $reported = if ($names.Count) { $names -join ', ' } else { 'none' }
+    $cost = if ($null -ne $p.costUsd) { '$' + $p.costUsd } else { 'n/a' }
+    $rows += "| $effort | $(if ($p.pass) { 'pass' } else { 'fail' }) | $reported | $cost |"
+  }
+  return ($rows -join "`n")
+}
+
+# shortcut: the probe proves the id answers under its own name at each effort, not that tools and hooks work on it (bin/cli-canary.ps1 proves those per CLI); upgrade if a model release ever breaks a tool call.
+# One probe from an empty scratch directory, bounded by -ProbeTimeoutSec. Passes when it exits 0, is_error is false and
+# modelUsage is keyed by the id, exactly. A probe that had to be killed reports the timeout and nothing else.
+function Invoke-ModelProbe { param([string]$Model, [string]$Effort)
+  $n = [guid]::NewGuid().ToString('N').Substring(0, 8)
+  $p = [ordered]@{ effort = $Effort; pass = $false; exitCode = $null; isError = $null; modelUsage = @(); costUsd = $null; result = ''; why = '' }
+  $why = @()
+  $dir = Join-Path ([IO.Path]::GetTempPath()) "fleet-model-probe-$n"
+  [IO.Directory]::CreateDirectory($dir) | Out-Null
+  $promptPath = Join-Path $scratchOut "probe-$n.prompt.txt"; $outPath = Join-Path $scratchOut "probe-$n.out.txt"; $errPath = Join-Path $scratchOut "probe-$n.err.txt"
+  [IO.File]::WriteAllText($promptPath, 'Reply with the single word ok.', $Utf8)
+  $cliArgs = @('-p', '--model', $Model)
+  if ($Effort) { $cliArgs += @('--effort', $Effort) }
+  $cliArgs += @('--setting-sources', 'project', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'json', '--max-budget-usd', '1')
+  $timedOut = $false
+  try {
+    $proc = Start-Process -FilePath $ClaudeExe -ArgumentList ($cliArgs -join ' ') -WorkingDirectory $dir -RedirectStandardInput $promptPath -RedirectStandardOutput $outPath -RedirectStandardError $errPath -NoNewWindow -PassThru
+    $null = $proc.Handle   # .NET latches the exit code only once the handle is touched (bin/_common.ps1)
+    if ($proc.WaitForExit($ProbeTimeoutSec * 1000)) { $p.exitCode = $proc.ExitCode }
+    else { $timedOut = $true; $null = & taskkill.exe /PID $proc.Id /T /F 2>&1 }
+  } catch { $why += "could not start the CLI: $($_.Exception.Message)" }
+  finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+  $j = Last-Json "$(Get-Content -LiteralPath $outPath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)"
+  if ($timedOut) { $why += "timed out after ${ProbeTimeoutSec}s" }
+  elseif ($null -ne $p.exitCode -and $p.exitCode -ne 0) { $why += "exit code $($p.exitCode)" }
+  if ($j) {
+    $p.isError = $j.is_error
+    $p.modelUsage = @()   # an empty array assigned from an if-expression would unroll to $null
+    if ($j.modelUsage) { $p.modelUsage = @($j.modelUsage.PSObject.Properties | ForEach-Object { $_.Name }) }
+    $p.costUsd = $j.total_cost_usd
+    $p.result = Remove-Secret "$($j.result)"
+    if ($p.result.Length -gt 200) { $p.result = $p.result.Substring(0, 200) }
+    if ($j.is_error -ne $false) { $why += 'is_error is ' + $(if ($null -eq $j.is_error) { 'missing' } else { "$($j.is_error)".ToLower() }) }
+    if (-not (@($p.modelUsage) -ccontains $Model)) { $why += $(if (@($p.modelUsage).Count) { "modelUsage keyed by $($p.modelUsage -join ', '), not $Model" } else { 'no modelUsage' }) }
+  } elseif (-not $timedOut) {
+    $err = "$(Get-Content -LiteralPath $errPath -Raw -ErrorAction SilentlyContinue)".Trim()
+    $why += 'no JSON line on stdout' + $(if ($err) { "; stderr: $(Remove-Secret $err)" } else { '' })
+  }
+  $p.pass = ($why.Count -eq 0)
+  $p.why = $why -join '; '
+  return $p
+}
+
+function Open-ModelIssue { param($Fam, $Failed)
+  $cliVersion = Get-CliVersion
+  $lines = @($Failed | ForEach-Object { "- effort $(if ($_.effort) { $_.effort } else { 'default' }): $($_.why). Result: $(if ($_.result) { $_.result } else { '(none)' })" })
+  $body = @(
+    "Fleet #477 model canary: $($Fam.to) is listed on $PageUrl and is newer than the fleet's $($Fam.family) default $($Fam.from). It failed the probe through the fleet's CLI ($cliVersion). No branch and no pull request: nothing moves.",
+    '',
+    (Get-ProbeTable $Fam.probes),
+    '',
+    'Failed probes:',
+    ($lines -join "`n")
+  ) -join "`n"
+  $bodyPath = Join-Path $scratchOut "issue-body-$($Fam.family).txt"; [IO.File]::WriteAllText($bodyPath, $body, $Utf8)
+  $out = Exe $GhExe (@('issue', 'create', '--title', "model-canary: $($Fam.to) failed the probe", '--body-file', $bodyPath) + $ghRepo)
+  if ($script:exeExit -ne 0) { $Fam.outcome = 'issue-failed'; $Fam.detail = "gh issue create failed: $script:exeErr $out"; return }
+  $Fam.issue = ($out -split "`n")[-1]
+  $Fam.outcome = 'issue-filed'
+}
+
+# The PR: a detached worktree off <Remote>/<Branch>; the index and the family's role files moved to the new id; one commit,
+# checked to touch only those files; the branch pushed; gh pr create. The worktree is removed on every path.
+function Open-ModelPr { param($Fam, $Roles)
+  $prBranch = "fleet/model-$($Fam.to)"
+  $title = "models: move $($Fam.family) to $($Fam.to) (canary probe passed)"
+  $wt = Join-Path ([IO.Path]::GetTempPath()) ('fleet-model-pr-' + [guid]::NewGuid().ToString('N'))
+  $null = Exe $GitExe @('fetch', '--quiet', $Remote, $Branch) $FleetHome
+  if ($script:exeExit -ne 0) { $Fam.outcome = 'worktree-failed'; $Fam.detail = "git fetch $Remote $Branch failed: $script:exeErr"; return }
+  # --detach: no local fleet/model-* branch is left behind to block the next run
+  $null = Exe $GitExe @('worktree', 'add', '--quiet', '--detach', $wt, "$Remote/$Branch") $FleetHome
+  if ($script:exeExit -ne 0) { $Fam.outcome = 'worktree-failed'; $Fam.detail = "git worktree add failed: $script:exeErr"; return }
+  try {
+    $index = Join-Path $wt 'config\models.json'
+    $text = [IO.File]::ReadAllText($index, $Utf8)
+    $old = "`"$($Fam.family)`": `"$($Fam.from)`""
+    if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { $Fam.outcome = 'edit-failed'; $Fam.detail = "config/models.json does not hold $old exactly once"; return }
+    [IO.File]::WriteAllText($index, $text.Replace($old, "`"$($Fam.family)`": `"$($Fam.to)`""), $Utf8)
+    $wtModels = Join-Path $wt 'bin\models.js'
+    $null = Exe $NodeExe @($wtModels, 'sync', '--root', $wt, '--check')   # exit 1 is expected: the role files are still on the old id
+    if ($script:exeExit -eq 2) { $Fam.outcome = 'edit-failed'; $Fam.detail = "models.js sync --check: $script:exeErr"; return }
+    $sync = Last-Json (Exe $NodeExe @($wtModels, 'sync', '--root', $wt))
+    if ($script:exeExit -ne 0 -or -not $sync -or -not $sync.ok) { $Fam.outcome = 'edit-failed'; $Fam.detail = "models.js sync failed: $script:exeErr"; return }
+    $null = Exe $GitExe @('add', '-A') $wt
+    if ($script:exeExit -ne 0) { $Fam.outcome = 'worktree-failed'; $Fam.detail = "git add failed: $script:exeErr"; return }
+    $staged = @((Exe $GitExe @('diff', '--cached', '--name-only') $wt) -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $allowed = @('config/models.json') + @(Get-RoleFiles $wt | Where-Object { $_.family -eq $Fam.family } | ForEach-Object { $_.file })
+    $stray = @($staged | Where-Object { $allowed -notcontains $_ })
+    if ($stray.Count) { $Fam.outcome = 'edit-failed'; $Fam.detail = "the change reaches more than the index and the $($Fam.family) role files: $($stray -join ', ')"; return }
+    $null = Exe $GitExe @('-c', 'user.email=fleet@example.invalid', '-c', 'user.name=fleet model-canary', 'commit', '--quiet', '--no-gpg-sign', '-m', $title) $wt
+    if ($script:exeExit -ne 0) { $Fam.outcome = 'worktree-failed'; $Fam.detail = "git commit failed: $script:exeErr"; return }
+    # a stale remote branch (an earlier run that failed after its push) would reject this push; the guard saw no PR for it
+    if (Exe $GitExe @('ls-remote', '--heads', $Remote, "refs/heads/$prBranch") $FleetHome) { $null = Exe $GitExe @('push', '--quiet', $Remote, '--delete', $prBranch) $FleetHome }
+    $null = Exe $GitExe @('push', '--quiet', $Remote, "HEAD:refs/heads/$prBranch") $wt
+    if ($script:exeExit -ne 0) { $Fam.outcome = 'push-failed'; $Fam.detail = "git push $prBranch failed: $script:exeErr"; return }
+    $cliVersion = Get-CliVersion
+    $changed = @($sync.changed | ForEach-Object { "$($_.file)" })
+    $body = @(
+      "Fleet #477 model canary: $($Fam.to) is listed on $PageUrl and is newer than the fleet's $($Fam.family) default $($Fam.from). It passed the probe through the fleet's CLI ($cliVersion) at each effort the $($Fam.family) roles use.",
+      '',
+      (Get-ProbeTable $Fam.probes),
+      '',
+      "This pull request changes ``config/models.json`` and the ``model:`` line of: $($changed -join ', '). Nothing else.",
+      '',
+      "On merge: those roles launch on $($Fam.to). A running session moves at its next relaunch or rotation.",
+      '',
+      "Not checked: what $($Fam.to) costs per unit of work, or how well it does a role's work. The probe proves only that the id answers on this account at these efforts.",
+      '',
+      'Rollback: revert this pull request. To decline: close it. The canary proposes an id once and will not open this again.'
+    ) -join "`n"
+    $bodyPath = Join-Path $scratchOut "pr-body-$($Fam.family).txt"; [IO.File]::WriteAllText($bodyPath, $body, $Utf8)
+    $prOut = Exe $GhExe (@('pr', 'create', '--base', $Branch, '--head', $prBranch, '--title', $title, '--body-file', $bodyPath) + $ghRepo)
+    if ($script:exeExit -ne 0) {
+      $ghErr = "$script:exeErr $prOut"
+      $null = Exe $GitExe @('push', '--quiet', $Remote, '--delete', $prBranch) $FleetHome
+      $Fam.outcome = 'pr-failed'; $Fam.detail = "gh pr create failed: $ghErr"; return
+    }
+    $Fam.pr = ($prOut -split "`n")[-1]
+    $Fam.outcome = 'pr-opened'
+  } finally {
+    & $GitExe -C $FleetHome worktree remove --force $wt 2>$null | Out-Null
+  }
+}
+
+# One family: the duplicate guard, its probes, then the PR (all probes passed) or the issue. A failed step sets the
+# family's outcome and returns; the caller goes on to the next family.
+function Invoke-Family { param($Fam, $Roles)
+  $prBranch = "fleet/model-$($Fam.to)"
+  $prs = Exe $GhExe (@('pr', 'list', '--state', 'all', '--head', $prBranch, '--json', 'number,state') + $ghRepo)
+  if ($script:exeExit -ne 0) { $Fam.outcome = 'gh-failed'; $Fam.detail = "gh pr list failed: $script:exeErr"; return }
+  $issues = Exe $GhExe (@('issue', 'list', '--state', 'open', '--search', "model-canary $($Fam.to) in:title", '--json', 'number,title') + $ghRepo)
+  if ($script:exeExit -ne 0) { $Fam.outcome = 'gh-failed'; $Fam.detail = "gh issue list failed: $script:exeErr"; return }
+  $pr = @(@(try { $prs | ConvertFrom-Json } catch {}) | Where-Object { $_ })
+  $dupIssue = @(@(try { $issues | ConvertFrom-Json } catch {}) | Where-Object { $_ -and "$($_.title)" -match ('model-canary.*' + [regex]::Escape($Fam.to) + '(?!\d)') })
+  if ($pr.Count) { $Fam.outcome = 'duplicate'; $Fam.detail = "PR #$($pr[0].number) on $prBranch is $($pr[0].state)"; return }
+  if ($dupIssue.Count) { $Fam.outcome = 'duplicate'; $Fam.detail = "open issue #$($dupIssue[0].number) names model-canary and $($Fam.to)"; return }
+  if (-not $ClaudeExe) { try { $script:ClaudeExe = Resolve-ClaudeCli } catch { $Fam.outcome = 'claude-missing'; $Fam.detail = "$($_.Exception.Message)"; return } }
+  $probes = @()
+  foreach ($effort in @(Get-FamilyEfforts $Fam.family $Roles)) { $probes += ,(Invoke-ModelProbe $Fam.to $effort) }
+  $Fam.probes = $probes
+  $failed = @($probes | Where-Object { -not $_.pass })
+  if ($DryRun) { if ($failed.Count) { $Fam.outcome = 'dry-run:would-file-issue' } else { $Fam.outcome = 'dry-run:would-open-pr' }; return }
+  if ($failed.Count) { Open-ModelIssue $Fam $failed } else { Open-ModelPr $Fam $Roles }
+}
+
+# --- 1. the page
+$fetchStatus = 200; $pageText = ''; $fetchError = ''
+if ($PageStatus) { $fetchStatus = $PageStatus }
+if ($PageFile) { $pageText = [IO.File]::ReadAllText($PageFile, $Utf8) }
+elseif (-not $PageStatus) {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $fetchStatus = 0
+  try { $resp = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri $PageUrl; $fetchStatus = [int]$resp.StatusCode; $pageText = "$($resp.Content)" }
+  catch { $fetchError = Remove-Secret "$($_.Exception.Message)"; if ($_.Exception.Response) { $fetchStatus = [int]$_.Exception.Response.StatusCode } }
+}
+$result.page = [ordered]@{ url = $PageUrl; status = $fetchStatus; newest = $null }
+if ($fetchStatus -eq 0 -or $fetchStatus -ge 500) { Finish 'page-unreadable' "models page: $(if ($fetchError) { $fetchError } else { "HTTP $fetchStatus" })" 0 }
+if ($fetchStatus -ge 400) { Finish 'page-changed' "models page answered HTTP $fetchStatus" 2 }
+
+# --- 2. the page's newest ids against the checkout's index
+$pageTmp = Join-Path $scratchOut 'page.md'; [IO.File]::WriteAllText($pageTmp, $pageText, $Utf8)
+$nj = Last-Json (Exe $NodeExe @($modelsJs, 'newest', '--page', $pageTmp, '--root', $FleetHome))
+if ($script:exeExit -ne 0 -or -not $nj -or -not $nj.ok) { Finish 'index-unreadable' $(if ($nj -and $nj.error) { "$($nj.error)" } else { "models.js newest gave no result: $script:exeErr" }) 2 }
+$result.page.newest = [ordered]@{ opus = $nj.newest.opus; sonnet = $nj.newest.sonnet }
+$unlisted = @('opus', 'sonnet') | Where-Object { -not $nj.newest.$_ }
+if ($unlisted) { Finish 'page-changed' "the models page lists no $($unlisted -join ' or ') id" 2 }
+$newer = @($nj.newer | Where-Object { $_ -and $_.family })
+if (-not $newer.Count) { Finish 'current' }
+
+# --- 3. each newer family, in index order
+$roles = @(Get-RoleFiles $FleetHome)
+$families = @()
+foreach ($n in $newer) {
+  $fam = [ordered]@{ family = "$($n.family)"; from = "$($n.from)"; to = "$($n.to)"; outcome = $null; probes = @(); pr = $null; issue = $null; detail = $null }
+  $families += ,$fam
+  try { Invoke-Family $fam $roles } catch { $fam.outcome = 'family-failed'; $fam.detail = "$($_.Exception.Message)" }
+}
+$result.families = $families
+$code = if (@($families | Where-Object { $failOutcomes -contains $_.outcome }).Count) { 2 } else { 0 }
+# A family's detail (a duplicate, a failed step) is the top-level detail too: the wrapper pages with that line.
+$details = @($families | Where-Object { $_.detail } | ForEach-Object { "$($_.family): $($_.detail)" })
+Finish (@($families | ForEach-Object { $_.outcome }) -join ',') ($details -join '; ') $code
