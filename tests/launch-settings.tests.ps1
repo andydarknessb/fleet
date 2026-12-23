@@ -345,7 +345,7 @@ exit $LASTEXITCODE
   Write-Utf8 "$testRoot\state\work\active.json" '{"records":{}}'
 
   # ADR 0011 (fleet #37): the Principal comes through the door as pe-<tenant>, on the
-  # pinned Sonnet 5.6 id (owner ruling 2026-12-23, fleet #476; Sonnet 5.5 from fleet #385 until then) at effort high, with the
+  # current default sonnet id from config/models.json (fleet #477; Sonnet 5.6 from fleet #476, Sonnet 5.5 from fleet #385 until then) at effort high, with the
   # control-plane tenant-repo denial and its own ceiling; it is named by scheme and needs a tenant; it neither counts toward
   # nor is refused by the cap.
   $rp = Run-Launch @('-Role', 'principal', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'Propose triage.', '-DryRun')
@@ -359,7 +359,7 @@ Assert-True ("$($rp.command)".Contains($wantSonnet)) 'a principal with no -Model
   Assert-True ($denyP -contains "Edit($rootFwd/state/work/**)") 'a principal still loses the direct state-door writes'
   $rpf = Run-Launch @('-Role', 'principal', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'Propose triage.', '-Model', 'fable', '-DryRun')
   Assert-True ("$($rpf.command)" -match '--model claude-fable-5-1') 'an explicit -Model fable must resolve to the same pinned id'
-  # ADR 0017: the Arbiter comes through the door as ar-<tenant> on the pinned Opus 5.6 id (fleet #476) at
+  # ADR 0017: the Arbiter comes through the door as ar-<tenant> on the current default opus id from config/models.json (fleet #477; Opus 5.6 from fleet #476) at
   # effort xhigh, with its own first-turn ceiling; it is named by scheme and needs a tenant.
   $rar = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'Decide triage.', '-DryRun')
   Assert-True ($rar.dryRun -eq $true) "an arbiter dry run must pass the gates (got: $rar)"
