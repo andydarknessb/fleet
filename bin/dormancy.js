@@ -1,6 +1,6 @@
 'use strict';
 // Ticket 386: is a Tenant dormant (CONTEXT.md)? One pure evaluation over eight facts, a gather that reads the existing
-// frontiers, open fleet PRs, Work records and wake outbox, and a snapshot the watchdog writes once per tick. Rotation
+// frontiers, Work records (and the open PRs of them) and wake outbox, and a snapshot the watchdog writes once per tick. Rotation
 // (rotation-policy.js) and the Sentinel's respawn (sentinel-check.ps1) read the snapshot and never evaluate it.
 // Scripts only, no model turns (ADR 0004).
 
@@ -24,7 +24,7 @@ const CONDITIONS = [
   ['legacyHolds', 'ready Unit(s) held by a skip-file entry with no exclusion'],
   ['triage', 'item(s) awaiting Triage'],
   ['verdicts', 'Triage proposal(s) awaiting a Verdict'],
-  ['openPrs', 'open fleet pull request(s)'],
+  ['openPrs', 'open pull request(s) of a Work record'],
   ['escalations', 'pending Escalation(s)'],
   ['inFlight', 'Work record(s) in flight'],
   ['wakes', 'unconsumed wake line(s) for the lead'],
@@ -143,21 +143,25 @@ function gatherTenantFacts({ root, tenant, now, runner = execFileSync } = {}) {
     if (arbiter.paused || arbiter.suspended) throw new Error(arbiter.reason || 'the Arbiter is paused or suspended');
     return arbiter.eligible.length;
   });
+  // active.json is read once for the Work-record facts; its failure is each of their failures.
+  let records = null;
+  let recordsError = null;
+  try { records = readActiveRecords(base); } catch (error) { recordsError = errorText(error); }
+  const needRecords = () => { if (recordsError) throw new Error(recordsError); return records; };
   read('openPrs', () => {
     // The fixture is the same seam the planner and triage use; a .cmd gh mock cannot run under execFileSync, so tests need it.
     const listed = fixture('FLEET_GITHUB_PRS_FIXTURE') ? readJson(fixture('FLEET_GITHUB_PRS_FIXTURE')) : JSON.parse(String(runner('gh',
       ['pr', 'list', '-R', String(config.github), '--state', 'open', '--limit', String(PR_LIST_LIMIT), '--json', 'number,isDraft,headRefName'],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 60000, maxBuffer: 16 * 1024 * 1024 })));
     const prefix = config.branchPrefix || 'fleet/';
-    const fleet = listed.filter((pr) => String(pr.headRefName || '').startsWith(prefix)).length;
-    if (fleet === 0 && listed.length >= PR_LIST_LIMIT) throw new Error('gh pr list hit its limit; cannot prove no fleet PR');
-    return fleet;
+    const fleet = listed.filter((pr) => String(pr.headRefName || '').startsWith(prefix));
+    // fleet #468: a fleet/ PR counts only for a Work record of this tenant: its prNumber, or its issue in the branch name.
+    const mine = tenantRecords(needRecords(), tenant);
+    const matched = fleet.filter((pr) => mine.some((r) => Number(r.github && r.github.prNumber) === Number(pr.number) || pr.headRefName.startsWith(prefix + r.issue + '-')));
+    // The limit guard judges the matched list: a full page without the record's PR cannot prove that PR is closed.
+    if (matched.length === 0 && listed.length >= PR_LIST_LIMIT) throw new Error('gh pr list hit its limit; cannot prove no fleet PR');
+    return matched.length;
   });
-  // active.json is read once for the Work-record facts; its failure is each of their failures.
-  let records = null;
-  let recordsError = null;
-  try { records = readActiveRecords(base); } catch (error) { recordsError = errorText(error); }
-  const needRecords = () => { if (recordsError) throw new Error(recordsError); return records; };
   read('escalations', () => tenantRecords(needRecords(), tenant).filter((record) => record.state === 'escalated').length);
   read('inFlight', () => tenantRecords(needRecords(), tenant).filter((record) => !NOT_IN_FLIGHT.includes(String(record.state))).length);
   read('wakes', () => unconsumedWakes(base, tenant, needRecords(), consumedThrough(base, tenant)));

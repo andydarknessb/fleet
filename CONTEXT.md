@@ -278,8 +278,8 @@ _Avoid_: project (when the distinction from the fleet itself matters), workspace
 
 **Dormant tenant**:
 A Tenant none of whose roles has anything to do: nothing on its Frontier, no
-ticket awaiting Triage, no Triage proposal awaiting a Verdict, no open fleet
-pull request, no Escalation pending, no Unit of work in flight, no
+ticket awaiting Triage, no Triage proposal awaiting a Verdict, no open pull
+request of a Work record, no Escalation pending, no Unit of work in flight, no
 undelivered wake for its project lead, and no ready Unit of work held only by
 a skip-file entry with no Frontier exclusion beside it. While it is dormant, neither Rotation
 nor respawn relaunches its control-plane sessions; the first new piece of work

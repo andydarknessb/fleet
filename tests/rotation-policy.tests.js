@@ -376,7 +376,7 @@ test('386: an awake tenant, a stale verdict, or no verdict leaves a due session 
   seedFleet(root, { launchedAt: '2026-09-01T10:00:00.000Z' });
   const lead = async () => (await policy.evaluate({ root, claudeHome: path.join(root, 'no-claude'), now: NOW })).sessions.find((s) => s.name === 'pl-endzone');
   assert.equal((await lead()).dormant, false, 'no verdict at all');
-  writeDormancy(root, { endzone: { dormant: false, reasons: ['1 open fleet pull request'] } });
+  writeDormancy(root, { endzone: { dormant: false, reasons: ['1 open pull request(s) of a Work record'] } });
   assert.equal((await lead()).dormant, false, 'an awake tenant');
   writeDormancy(root, { endzone: { dormant: true, reasons: [] } }, '2026-09-02T11:59:00.000Z');
   assert.equal((await lead()).dormant, false, 'a verdict past its validity window');
