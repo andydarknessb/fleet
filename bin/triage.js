@@ -83,15 +83,28 @@ function verdictOf(comment, fleetIdentity) {
 // The fleet identity's newest `## Verdict` after a proposal. A proposal found in the thread by its comment URL is matched by
 // position (the thread is in creation order), never by time: this host's clock and GitHub's can differ, and a Verdict posted
 // seconds after its proposal must not look older. Without that comment, the time comparison is the fallback.
+// The place of a comment against a proposal, shared by the Verdict lookup and the owner's words (QA rulings 11 and 14). When the
+// proposal's own comment is in the thread (creation order), a comment counts as after it by position. This host's clock (the
+// ledger's `at`) and GitHub's (createdAt) can differ, so time decides only when that comment is not there.
+function postedAfter(issue, proposed) {
+  const at = proposed && proposed.commentUrl ? issue.comments.findIndex((comment) => comment.url === proposed.commentUrl) : -1;
+  return (comment) => (at >= 0 ? issue.comments.indexOf(comment) > at : comment.createdAt > proposed.at);
+}
+// The fleet identity's newest `## Verdict` after a proposal (postedAfter).
 function newestVerdict(issue, fleetIdentity, after = '', proposalCommentUrl = '') {
-  const proposalAt = proposalCommentUrl ? issue.comments.findIndex((comment) => comment.url === proposalCommentUrl) : -1;
+  const answers = postedAfter(issue, { at: after, commentUrl: proposalCommentUrl });
   let found = null;
-  issue.comments.forEach((comment, index) => {
-    const answers = proposalAt >= 0 ? index > proposalAt : comment.createdAt > after;
-    const verdict = answers ? verdictOf(comment, fleetIdentity) : null;
+  for (const comment of issue.comments) {
+    const verdict = answers(comment) ? verdictOf(comment, fleetIdentity) : null;
     if (verdict) found = { ...verdict, comment };
-  });
+  }
   return found;
+}
+// The owner's words on a proposal: after it (postedAfter), and after a standing veto by time (the bounded-ready path keeps its time).
+function ownerWordsAfter(issue, row) {
+  const after = postedAfter(issue, row.proposed);
+  const floor = approvalFloor(row);
+  return (comment) => after(comment) && (floor === String(row.proposed.at) || comment.createdAt > floor);
 }
 
 function baseOf(root) { return path.resolve(root || path.resolve(__dirname, '..')); }
@@ -745,7 +758,7 @@ function selectTriageFrontier({ issues = [], ownerLogin, fleetIdentity = null, r
 
     // 1. An open proposal with the owner's Approved comment after it: finalize first. bodyChanged (#451) is the proposal gate's clause 6.
     if (proposed) {
-      const approval = ownerComments.filter((comment) => comment.createdAt > approvalFloor(row) && APPROVAL_RE.test(comment.body)).pop();
+      const approval = ownerComments.filter((comment) => ownerWordsAfter(issue, row)(comment) && APPROVAL_RE.test(comment.body)).pop();
       if (approval) {
         approvals.push({ kind: 'approval', number: issue.number, title: issue.title, url: issue.url, commentUrl: approval.url, at: approval.createdAt, withEdits: !isExactApproval(approval.body), bodyChanged: issue.bodyHash !== proposed.bodyHash, by: approval.author, reason: 'owner approval newer than the proposal' });
         continue;
@@ -769,7 +782,7 @@ function selectTriageFrontier({ issues = [], ownerLogin, fleetIdentity = null, r
     const supersededNoSuccessor = Boolean(row && row.outcome && row.outcome.kind === 'superseded');
 
     // 2. Marker present: re-propose only on a body change or the owner's ask; otherwise it is waiting.
-    const ownerAsksAgain = newest && newest.author === owner && REPROPOSE_RE.test(newest.body) && (!proposed || newest.createdAt > proposed.at);
+    const ownerAsksAgain = newest && newest.author === owner && REPROPOSE_RE.test(newest.body) && (!proposed || postedAfter(issue, proposed)(newest));
     if (labels.has(marker) && !supersededNoSuccessor) {
       if (!row || !row.proposed) { skipped.push({ number: issue.number, reason: 'marker present with no ledger record; leave it to a human' }); continue; }
       if (proposed && issue.bodyHash !== proposed.bodyHash) { tickets.push({ kind: 'reproposal', number: issue.number, title: issue.title, url: issue.url, createdAt: issue.createdAt, bodyHash: issue.bodyHash, reason: 'body changed since the proposal' }); continue; }
@@ -1509,7 +1522,7 @@ function runFinalize({ root, tenant, tenantConfigPath, fixture, outboxPath, now,
     const proposed = row && row.proposed && !row.outcome ? row.proposed : null;
     if (!proposed) continue;
     // The same rule the frontier uses for "an approval": the owner's newest approval-shaped comment after the proposal.
-    const approval = issue.comments.filter((comment) => comment.author === owner && comment.createdAt > approvalFloor(row) && APPROVAL_RE.test(comment.body)).pop();
+    const approval = issue.comments.filter((comment) => comment.author === owner && ownerWordsAfter(issue, row)(comment) && APPROVAL_RE.test(comment.body)).pop();
     if (!approval) continue;
     const leave = (reason, detail) => left.push(detail ? { issue: issue.number, reason, detail } : { issue: issue.number, reason });
 

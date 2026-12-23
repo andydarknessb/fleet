@@ -90,8 +90,7 @@ if ($role -in @('ic', 'project-lead', 'principal', 'arbiter')) {
   Write-Output "Researcher: the haiku researcher worker (Agent tool, subagent_type: researcher) is your official researcher (ADR 0010). Repo sweeps, git log, CI logs and web fetches from this session are refused by the research-gate hook (gate $gateState); give the researcher the one question and a line cap. Reading what was handed to you stays yours."
 }
 if ($role -eq 'principal') {
-  $principalMode = if (Test-Path "$home_\state\flags\principal-live") { 'live' } else { 'shadow (state/flags/principal-live absent; you were launched by hand)' }
-  Write-Output "Principal (ADR 0011, $principalMode): your frontier is 'node $homeFwd/bin/triage.js frontier --root $homeFwd --tenant $tenant' (endorsements and approvals to finalize, returned proposals to re-propose, escalations to rule on, then at most cap tickets to propose, oldest first); your Stop hook runs it and continues you while it is non-empty. Record every proposal, outcome and finalizing with 'node $homeFwd/bin/triage.js record --root $homeFwd --tenant $tenant --kind <kind> ...' right after the gh call that made it true; 'triage.js state' shows the ledger. You propose and the Arbiter decides (ADR 0017): no routing label before an Endorsement or the owner's Approved comment; closing, wontfix and duplicate are never yours."
+  Write-Output "Principal: this role is retired (fleet #471, one-pass triage). The Arbiter (ar-$tenant) is the triage seat. Do no triage work: post nothing, record nothing, and end your turn; this session is to be retired."
 }
 if ($role -eq 'arbiter') {
   $arbiterMode = if (Test-Path "$home_\state\flags\arbiter-live") { 'live' } else { 'shadow (state/flags/arbiter-live absent; you were launched by hand)' }
