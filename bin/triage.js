@@ -183,7 +183,9 @@ function appendEntry(root, tenant, entry) {
 function recordEntry({ root, tenant, kind, issue, bodyHash, commentUrl, model, by, edits, labels, through, recordId, actor, evidence, prUrl, premisesSha, reason, premise, reasons, question, fields, now } = {}) {
   if (!LEDGER_KINDS.includes(kind)) throw new WorkStateError('TRIAGE_INVALID', `kind must be one of ${LEDGER_KINDS.join(', ')}`);
   const at = isoOrThrow(now || new Date().toISOString(), 'now');
-  const entry = { schemaVersion: 1, kind, tenant: requireText(tenant, 'tenant'), at, actor: actor ? String(actor) : (ARBITER_KINDS.includes(kind) ? ARBITER_ACTOR : 'principal') };
+  // fleet #471: a session running as the Arbiter (FLEET_ROLE, as the verdict door reads it) writes its rows as the Arbiter.
+  const sessionIsArbiter = String(process.env.FLEET_ROLE || '').trim() === ARBITER_ACTOR;
+  const entry = { schemaVersion: 1, kind, tenant: requireText(tenant, 'tenant'), at, actor: actor ? String(actor) : (ARBITER_KINDS.includes(kind) || sessionIsArbiter ? ARBITER_ACTOR : 'principal') };
   if (kind === 'consumed') {
     entry.through = isoOrThrow(through, 'through');
     if (recordId) entry.recordId = String(recordId);

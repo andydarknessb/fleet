@@ -81,10 +81,31 @@ try {
   $out5 = Run-Stop -Name 'ar-test' -Role 'arbiter'
   Assert-True ($lastExit -eq 2) "an open proposal must continue the arbiter: exit $lastExit :: $out5"
   Assert-True ($out5 -match 'verdict frontier:' -and $out5 -match '#710') "the continuation must name the proposal :: $out5"
+  Assert-True ((Get-Continue -Name 'ar-test').continuedBecause -match '^verdict frontier') "the reason must start with 'verdict frontier' (got $((Get-Continue -Name 'ar-test').continuedBecause))"
   Write-Utf8 $fixture '[]'
   $out5b = Run-Stop -Name 'ar-test' -Role 'arbiter'
   Assert-True ($lastExit -eq 0) "an empty verdict frontier must stop the arbiter: exit $lastExit :: $out5b"
-  Assert-True ((Get-Continue -Name 'ar-test').stoppedBecause -match 'verdict frontier empty') "the stop reason must say the verdict frontier is empty (got $((Get-Continue -Name 'ar-test').stoppedBecause))"
+  Assert-True ((Get-Continue -Name 'ar-test').stoppedBecause -match 'triage frontier empty') "fleet #471: both frontiers empty must stop the arbiter with 'triage frontier empty' (got $((Get-Continue -Name 'ar-test').stoppedBecause))"
+
+  # Case 6 (fleet #471, one pass): no proposal awaits a Verdict, but a ticket is on the triage frontier: continue, to propose, record and decide it.
+  Write-Utf8 $fixture '[{"number":711,"title":"Unrouted","url":"https://github.com/owner/repo/issues/711","body":"Broken.","createdAt":"2026-09-02T00:00:00.000Z","labels":["bug"],"assignees":[],"comments":[]}]'
+  $out6 = Run-Stop -Name 'ar-test' -Role 'arbiter'
+  Assert-True ($lastExit -eq 2) "a ticket on the triage frontier must continue the arbiter: exit $lastExit :: $out6"
+  Assert-True ($out6 -match 'triage frontier:' -and $out6 -match 'decide through the verdict door' -and $out6 -match 'triage \(propose, record, then decide through the verdict door\) #711') "the continuation must name the ticket and the one-pass loop :: $out6"
+  Assert-True ((Get-Continue -Name 'ar-test').continuedBecause -notmatch '^verdict frontier') 'with no proposal awaiting a Verdict the reason is the triage frontier'
+  Assert-True ($out6 -match 'Record each proposal right after the gh call that posted it, then decide it through the verdict door') "the arbiter's continue hint must say to record the proposal and then decide it through the door :: $out6"
+
+  # Case 7 (fleet #471): PAUSE stops the arbiter before anything is read, with a ticket waiting.
+  Write-Utf8 "$testRoot\state\PAUSE" 'x'
+  Run-Stop -Name 'ar-test' -Role 'arbiter' | Out-Null
+  Assert-True ($lastExit -eq 0 -and (Get-Continue -Name 'ar-test').stoppedBecause -eq 'PAUSE set') "PAUSE must stop the arbiter (exit $lastExit, got $((Get-Continue -Name 'ar-test').stoppedBecause))"
+  Remove-Item "$testRoot\state\PAUSE"
+
+  # Case 8 (fleet #471): a suspended Arbiter still works the triage frontier (it proposes), and the continuation says it is suspended.
+  Write-Utf8 "$testRoot\state\flags\arbiter-suspended-test" 'x'
+  $out8 = Run-Stop -Name 'ar-test' -Role 'arbiter'
+  Assert-True ($lastExit -eq 2 -and $out8 -match '#711' -and $out8 -match 'suspended') "a suspended arbiter with a ticket must continue and say it is suspended: exit $lastExit :: $out8"
+  Remove-Item "$testRoot\state\flags\arbiter-suspended-test"
 
   Write-Output 'stop hook principal tests passed'
 } finally {

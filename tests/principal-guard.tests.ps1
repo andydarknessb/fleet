@@ -96,7 +96,8 @@ try {
   Assert-Allowed (Run-Guard -Role principal -Tool Bash -ToolInput (Bash 'npx jest src/lib/thing.test.js')) 'one named file through npx jest'
   Assert-Allowed (Run-Guard -Role principal -Tool Bash -ToolInput (Bash 'gh issue view 1276 --comments')) 'reading a ticket'
   Assert-Allowed (Run-Guard -Role principal -Tool Bash -ToolInput (Bash 'gh issue comment 1276 -b "## Triage proposal (advisory)"')) 'posting a proposal'
-  Assert-Allowed (Run-Guard -Role principal -Tool Bash -ToolInput (Bash 'gh issue comment 1276 --body-file ' + "$testRoot\proposal-body.md")) 'posting a proposal from a file'
+  Assert-Allowed (Run-Guard -Role principal -Tool Bash -ToolInput (Bash "gh issue comment 1276 --body-file $testRoot\proposal-body.md")) 'posting a proposal from a file'
+  Assert-Denied (Run-Guard -Role principal -Tool Bash -ToolInput (Bash "gh issue comment 1276 --body-file $testRoot\approved-body.md")) 'the same call with an Approved body file is refused, so the path is read' 'owner'
   Assert-Allowed (Run-Guard -Role principal -Tool Bash -ToolInput (Bash 'gh issue edit 1276 --add-label triage-proposed')) 'the marker label'
   Assert-Allowed (Run-Guard -Role principal -Tool Bash -ToolInput (Bash 'gh issue edit 1276 --add-label ready-for-agent --remove-label triage-proposed')) 'finalizing labels after an approval'
   Assert-Allowed (Run-Guard -Role principal -Tool Bash -ToolInput (Bash 'git push -u origin docs/adr-0040-triage')) 'a push to a docs branch'
@@ -480,47 +481,87 @@ try {
   Assert-Denied (Run-Guard -Role ic -Tool Bash -ToolInput (Bash 'gh api repos/owner/repo/issues/1276/comments -f body="Returned: premise false"')) 'a Returned comment through gh api' 'Verdict'
   Assert-Allowed (Run-Guard -Role project-lead -Tool Bash -ToolInput (Bash 'gh issue comment 1276 -b "The Arbiter endorsed #1276 yesterday; assigning"')) 'the word endorsed later in a body'
   Assert-Allowed (Run-Guard -Role project-lead -Tool Bash -ToolInput (Bash 'gh issue comment 1276 -b "Escalation: red CI twice"')) 'a body beginning Escalation (not Escalated:)'
-  # The Arbiter: every hand-posted comment is refused (the door posts), the owner's words stay refused, writes stay in its lane.
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue comment 1276 -b "Endorsed"')) 'an Endorsed comment posted by the Arbiter by hand' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh pr comment 42 -b "thanks"')) 'any PR comment from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh api repos/owner/repo/issues/1276/comments -f body="hello"')) 'a gh api comment from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue comment 1276 -b "Approved"')) 'an Approved comment from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue comment 1276 -b "Veto"')) 'a Veto comment from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue comment 1276 -b "Re-propose"')) 'a Re-propose comment from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue edit 1276 --add-label ready-for-agent')) 'a label edit by the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue close 1276')) 'a close by the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh pr merge 42')) 'a merge by the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'git push origin docs/adr-0040')) 'a push by the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'npm test')) 'the bare suite from the Arbiter' 'ONE named test file'
-  Assert-Denied (Run-Guard -Role arbiter -Tool 'mcp__claude_ai_Supabase__execute_sql' -ToolInput @{ query = 'select 1' }) 'a Supabase query from the Arbiter' 'triage.js verdict'
-  # The review's bypass payloads: wrappers, full paths, -R before the subcommand, api writes, nested interpreters.
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'bash -c "gh issue comment 1276 -b hello"')) 'a nested bash -c from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash '"/c/Program Files/GitHub CLI/gh.exe" issue comment 1276 -b hello')) 'a full-path gh.exe comment from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool PowerShell -ToolInput (Bash "& 'C:\Program Files\GitHub CLI\gh.exe' issue comment 1276 -b hello")) 'a PowerShell call-operator gh.exe comment from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue -R owner/repo comment 1276 -b hello')) 'a -R before comment from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh api "repos/owner/repo/issues/1276/comment""s" -f body=hello')) 'a pieced comments endpoint from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh api -X PATCH repos/owner/repo/issues/1276 -f state=closed')) 'a PATCH api close from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh api repos/owner/repo/issues/1276/labels -f "labels[]=ready-for-agent"')) 'an api label add from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh api -X PUT repos/owner/repo/pulls/42/merge')) 'an api merge from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'timeout 30 gh pr merge 42')) 'a wrapped merge from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'git -C /e/Endzone-Empire push origin main')) 'a git -C push from the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh api graphql -f query=''mutation { addComment(input:{subjectId:"x", body:"Endorsed"}) { clientMutationId } }''')) 'a graphql mutation from the Arbiter' 'ADR 0011'
+  # --- fleet #471 (ADR 0017 as amended 2026-12-23): the Arbiter is the one triage seat. It has the Principal's boundary
+  # (rule set 1) with its own status file. A Verdict is refused to every role, the Arbiter included: it goes through the door.
+  Write-Utf8 "$testRoot\endorsed-body.md" "Endorsed`nPremises:`n  src/list.js: slices one short @abcdef1 verified @abcdef2"
+  Write-Utf8 "$testRoot\ruling-body.md" "## Ruling: endorsed without edits`nFinalized by the Arbiter."
+  foreach ($body in @('Endorsed', 'Endorsed with: tier haiku', 'Returned', 'Escalated: money - who pays', '## Verdict', '  endorsed')) {
+    Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash "gh issue comment 1276 -b `"$body`"")) "a Verdict-shaped comment ($body) from the Arbiter by hand" 'Verdict'
+  }
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash "gh issue comment 1276 --body-file $testRoot\endorsed-body.md")) 'an Endorsed body from a file, from the Arbiter' 'Verdict'
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue comment 1276 -b "Endorsed"') -AgentId 'w9') 'an Endorsed comment from a sub-agent of the Arbiter' 'Verdict'
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh pr comment 42 -b "Endorsed"')) 'an Endorsed PR comment from the Arbiter' 'Verdict'
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh api repos/owner/repo/issues/1276/comments -f body=Endorsed')) 'an Endorsed comment through gh api from the Arbiter' 'Verdict'
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh api graphql -f query=''mutation { addComment(input:{subjectId:"x", body:"Endorsed"}) { clientMutationId } }''')) 'a GraphQL addComment from the Arbiter' 'cannot inspect'
+  foreach ($body in @('Approved', 'Re-propose', 'Veto')) {
+    Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash "gh issue comment 1276 -b `"$body`"")) "a $body comment from the Arbiter" 'owner'
+  }
+  # The proposal, the Ruling, the marker label and the by-hand finalize are the Arbiter's, as they were the Principal's.
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue comment 1276 -b "## Triage proposal (advisory)"')) 'a proposal posted by the Arbiter'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash "gh issue comment 1276 --body-file $testRoot\proposal-body.md")) 'a proposal posted from a file by the Arbiter'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue comment 1276 -b "## Ruling: endorsed without edits"')) 'a Ruling posted by the Arbiter'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash "gh issue comment 1276 --body-file $testRoot\ruling-body.md")) 'a Ruling posted from a file by the Arbiter'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue edit 1276 --add-label triage-proposed')) 'the marker label on a proposal'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue edit 1276 --add-label ready-for-agent --remove-label triage-proposed')) 'the finalize labels, by hand'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash "gh issue edit 1276 --body-file $testRoot\proposal-body.md")) 'an issue body restated from a file'
   Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue view 1276 -R owner/repo --comments')) 'an issue read from the Arbiter'
   Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh pr diff 42')) 'a PR diff read from the Arbiter'
-  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh api repos/owner/repo/issues/1276/comments --paginate')) 'a GET api read of comments from the Arbiter'
-  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh api -X GET repos/owner/repo/contents/src/x.js')) 'an explicit GET api read from the Arbiter'
-  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'node --test tests/triage.tests.js')) 'one named test file from the Arbiter'
   Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash "node $testRoot/bin/triage.js verdict --root $testRoot --tenant test --issue 1276 --kind endorsed")) 'the verdict door from the Arbiter'
-  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash "node $testRoot/bin/triage.js frontier --root $testRoot --tenant test --role arbiter")) 'the arbiter frontier'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash "node $testRoot/bin/triage.js record --root $testRoot --tenant test --kind proposed --issue 1276")) 'the ledger record from the Arbiter'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash "node $testRoot/bin/triage.js frontier --root $testRoot --tenant test --role arbiter")) 'the verdict frontier'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'node --test tests/triage.tests.js')) 'one named test file from the Arbiter'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'git push origin docs/some-branch')) 'a push to a docs branch'
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue close 1276')) 'closing an issue by the Arbiter' "the Arbiter's boundary"
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh pr merge 42')) 'merging a PR by the Arbiter' "the Arbiter's boundary"
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'gh issue edit 1276 --add-label wontfix')) 'the wontfix label by the Arbiter' "the Arbiter's boundary"
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'git push origin fleet/123-x')) 'a push to a fleet branch by the Arbiter' "the Arbiter's boundary"
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'npm test')) 'the bare suite from the Arbiter' 'ONE named test file'
+  Assert-Denied (Run-Guard -Role arbiter -Tool Bash -ToolInput (Bash 'node --test')) 'the bare node runner from the Arbiter' 'ONE named test file'
+  Assert-Denied (Run-Guard -Role arbiter -Tool 'mcp__claude_ai_Supabase__execute_sql' -ToolInput @{ query = 'select 1' }) 'a Supabase query from the Arbiter' 'the Arbiter reads code'
   Assert-Allowed (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$testRoot\state\status\ar-test.md")) 'the Arbiter''s own status file'
   Assert-Allowed (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$testRoot\profile\.claude\projects\x\memory\note.md")) 'the Arbiter''s memory'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$testRoot\state\status\pe-test.md")) 'the Principal''s status file written by the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$repo\docs\adr\0040-x.md")) 'a tenant ADR written by the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$testRoot\docs\adr\0040-x.md")) 'a fleet ADR written by the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$repo\src\lib\thing.js")) 'product code written by the Arbiter' 'triage.js verdict'
-  Assert-Denied (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$testRoot\state\triage\test.jsonl")) 'the ledger written by the Arbiter' 'Cory'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$repo\docs\adr\0040-x.md")) 'a tenant ADR proposal from the Arbiter'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Edit -ToolInput @{ file_path = "$repo\CONTEXT.md"; old_string = 'a'; new_string = 'b' }) 'an Edit of the tenant CONTEXT.md from the Arbiter'
+  Assert-Allowed (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$testRoot\docs\adr\0040-x.md")) 'a fleet ADR proposal from the Arbiter'
+  Assert-Denied (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$testRoot\state\status\pe-test.md")) 'the retired Principal''s status file, written by the Arbiter' 'the Arbiter writes only'
+  Assert-Denied (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$testRoot\state\triage\test.jsonl")) 'the triage ledger, written by the Arbiter' 'bin/triage.js'
+  Assert-Denied (Run-Guard -Role arbiter -Tool Write -ToolInput (WriteTo "$repo\src\x.js")) 'product code, written by the Arbiter' 'the Arbiter writes only'
   Assert-Allowed (Run-Guard -Role arbiter -Tool Read -ToolInput @{ file_path = "$repo\src\lib\thing.js" }) 'the Arbiter reading product code'
   Assert-Allowed (Run-Guard -Role arbiter -Tool Agent -ToolInput @{ subagent_type = 'researcher'; prompt = 'x' }) 'the Arbiter spawning the researcher'
+
+  # --- fleet #471 (follow-up): the close, merge, delete and nested-interpreter routes. Rule set 1 is one table for the
+  # triage seat (arbiter and principal), so every case runs for both roles. Each refusal names the rule that caught it.
+  foreach ($r in 'arbiter', 'principal') {
+    foreach ($case in @(
+      @('gh api -X PATCH repos/owner/repo/issues/1276 -f state=closed', 'closing an issue or pull request through the API'),
+      @('gh api --method PATCH repos/owner/repo/pulls/42 --field state=closed', 'closing an issue or pull request through the API'),
+      @('gh api -X PUT repos/owner/repo/pulls/42/merge', 'merging a pull request through the API'),
+      @('gh api -X DELETE repos/owner/repo/issues/comments/5', 'a DELETE call to the GitHub API'),
+      @('gh api graphql -f query=''mutation { closeIssue(input:{issueId:"x"}) { clientMutationId } }''', 'close, delete or merge mutation'),
+      @('gh -R owner/repo issue close 1276', 'closing, deleting, reopening or transferring an issue'),
+      @('gh issue -R owner/repo close 1276', 'closing, deleting, reopening or transferring an issue'),
+      @('gh.exe pr merge 42', 'merging or closing a pull request'),
+      @('git -C /e/Endzone-Empire push origin main', 'a git push to a branch outside docs/'),
+      @('git -C /e/Endzone-Empire push origin fleet/123-x', 'a git push to a branch outside docs/'),
+      @('bash -c "gh issue comment 1276 -b Endorsed"', 'a nested interpreter'),
+      @('powershell -Command "gh issue comment 1276 -b Endorsed"', 'a nested interpreter'),
+      @('powershell -Command "gh issue close 1276"', 'closing, deleting, reopening or transferring an issue')
+    )) {
+      Assert-Denied (Run-Guard -Role $r -Tool Bash -ToolInput (Bash $case[0])) "fleet #471: refused for ${r}: $($case[0])" $case[1]
+    }
+    foreach ($cmd in @(
+      'gh api repos/owner/repo/issues/1276/dependencies/blocked_by -f issue_id=123',
+      'gh api "repos/owner/repo/issues?state=closed"',
+      'gh api graphql -f query=''query { repository(owner:"o", name:"r") { issue(number:1) { title } } }''',
+      'gh issue list --state closed',
+      'gh pr list --state merged',
+      'git -C /e/Endzone-Empire push origin docs/adr-0070',
+      'git -C /e/Endzone-Empire status',
+      'powershell -NoProfile -ExecutionPolicy Bypass -File C:\Users\Cory\fleet\bin\status.ps1'
+    )) {
+      Assert-Allowed (Run-Guard -Role $r -Tool Bash -ToolInput (Bash $cmd)) "fleet #471: allowed for ${r}: $cmd"
+    }
+  }
 
   # --- no fleet identity, rollback flag ---
   $env:FLEET_HOME = ''; $env:FLEET_ROLE = ''

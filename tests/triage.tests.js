@@ -2583,6 +2583,72 @@ test('ADR 0017 CLI: frontier --role arbiter and verdict run through cli(), princ
   }
 });
 
+// fleet #471 (one-pass triage, ruling 2026-12-23): the Arbiter is the one triage seat. It records its own proposal and decides
+// it at once through the door, all through cli() as its session runs them. asRole sets FLEET_ROLE for one call and restores it.
+function asRole(role, fn) {
+  const before = process.env.FLEET_ROLE;
+  if (role === undefined) delete process.env.FLEET_ROLE; else process.env.FLEET_ROLE = role;
+  try { return fn(); } finally { if (before === undefined) delete process.env.FLEET_ROLE; else process.env.FLEET_ROLE = before; }
+}
+
+function onePassWorld() {
+  const root = rootDir();
+  const fixture = writeFixture(root, [issue(40, { body: BODY, labels: ['needs-triage', 'triage-proposed'], comments: thread(40, { approval: null, proposal: OPEN_PROPOSAL }) })]);
+  const common = ['--root', root, '--tenant', 'endzone', '--now', NOW];
+  const proposed = (role) => asRole(role, () => cli(['record', '--root', root, '--tenant', 'endzone', '--kind', 'proposed', '--issue', '40', '--body-hash', triage.normalizeIssue(issue(40, { body: BODY })).bodyHash, '--comment-url', proposalUrl(40), '--model', 'fable', '--now', PROPOSED_AT]));
+  const verdict = (kind, extra = []) => asRole('arbiter', () => cli(['verdict', ...common, '--fixture', fixture, '--issue', '40', '--kind', kind, ...extra]));
+  const frontier = () => cli(['frontier', ...common, '--fixture', fixture]).eligible;
+  const rows = () => readLedger(root, 'endzone').map((row) => [row.kind, row.actor]);
+  const comments = () => JSON.parse(fs.readFileSync(fixture, 'utf8'))[0].comments;
+  return { root, fixture, common, proposed, verdict, frontier, rows, comments };
+}
+
+test('fleet #471 T1: record writes the actor the session runs as, arbiter under FLEET_ROLE=arbiter and principal when unset; an explicit --actor wins', () => {
+  const actorOf = (role, extra = []) => {
+    const root = rootDir();
+    asRole(role, () => cli(['record', '--root', root, '--tenant', 'endzone', '--kind', 'proposed', '--issue', '40', '--body-hash', 'h', '--comment-url', proposalUrl(40), '--model', 'fable', '--now', PROPOSED_AT, ...extra]));
+    return readLedger(root, 'endzone')[0].actor;
+  };
+  assert.equal(actorOf('arbiter'), 'arbiter');
+  assert.equal(actorOf(undefined), 'principal');
+  assert.equal(actorOf('arbiter', ['--actor', 'x']), 'x');
+  assert.equal(actorOf(undefined, ['--actor', 'x']), 'x');
+});
+
+test('fleet #471 T2: one pass: the Arbiter records its proposal as arbiter, and the verdict door accepts Endorsed on it at once', () => {
+  const world = onePassWorld();
+  world.proposed('arbiter');
+  assert.deepEqual(world.rows(), [['proposed', 'arbiter']]);
+  const result = world.verdict('endorsed');
+  assert.deepEqual([result.recorded, result.commented], [true, true]);
+  assert.deepEqual(world.rows(), [['proposed', 'arbiter'], ['endorsed', 'arbiter']]);
+  const verdict = world.comments().find((entry) => /^## Verdict/.test(entry.body));
+  assert.equal(verdict.body, '## Verdict\nEndorsed');
+  assert.equal(verdict.author, FLEET);
+});
+
+test('fleet #471 T3: one pass with edits: endorsed-with-edits is accepted, the triage frontier lists it to finalize, and the Arbiter\'s finalized row takes it off', () => {
+  const world = onePassWorld();
+  world.proposed('arbiter');
+  assert.equal(world.verdict('endorsed-with-edits', ['--edits', 'appends the Premises section']).recorded, true);
+  const [item] = world.frontier();
+  assert.deepEqual([item.kind, item.number, item.withEdits, item.edits], ['endorsement', 40, true, 'appends the Premises section']);
+  asRole('arbiter', () => cli(['record', '--root', world.root, '--tenant', 'endzone', '--kind', 'finalized', '--issue', '40', '--labels', 'ready-for-agent', '--now', NOW]));
+  assert.deepEqual(world.frontier(), []);
+  assert.deepEqual(world.rows(), [['proposed', 'arbiter'], ['endorsed-with-edits', 'arbiter'], ['finalized', 'arbiter']]);
+});
+
+test('fleet #471 T4: a suspended Arbiter still records its proposal, and the verdict door refuses its Verdict with suspended', () => {
+  const world = onePassWorld();
+  fs.mkdirSync(path.join(world.root, 'state', 'flags'), { recursive: true });
+  fs.writeFileSync(path.join(world.root, 'state', 'flags', 'arbiter-suspended-endzone'), '');
+  world.proposed('arbiter');
+  assert.deepEqual(world.rows(), [['proposed', 'arbiter']]);
+  refusedWith(() => world.verdict('endorsed'), 'suspended', /posts no verdict/);
+  assert.deepEqual(world.rows(), [['proposed', 'arbiter']], 'the refused Verdict records nothing');
+  assert.equal(world.comments().some((entry) => /^## Verdict/.test(entry.body)), false, 'and posts nothing');
+});
+
 test('boundedScan reads the bug list with a 64 MiB maxBuffer (spawnSync gh ENOBUFS at the 1 MiB default)', () => {
   const world = boundedRoot();
   const seen = [];
