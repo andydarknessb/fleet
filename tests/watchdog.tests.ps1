@@ -1541,36 +1541,106 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
 
   # ===== ADR 0011 (fleet #38): the triage wake =====
   # bin/triage.js runs for real against a fixture (FLEET_TRIAGE_ISSUES_FIXTURE); the mock
-  # rotate.ps1 above records the wake. Without principal-live the frontier is only recorded.
+  # rotate.ps1 above records the wake. Without arbiter-live the frontier is only recorded.
   $triageFixture = "$testRoot\triage-fixture.json"
   Write-Utf8 $triageFixture '[{"number":601,"title":"Unrouted","url":"https://github.com/owner/repo/issues/601","body":"Something is off.","createdAt":"2026-09-02T00:00:00.000Z","labels":[],"assignees":[],"comments":[]}]'
   $env:FLEET_TRIAGE_ISSUES_FIXTURE = $triageFixture
   Remove-Item "$testRoot\state\watchdog\triage-wake.json" -ErrorAction SilentlyContinue
   Remove-Item "$testRoot\state\watchdog\triage-frontier.json" -ErrorAction SilentlyContinue
-  function Get-TriageRotateCalls { @(Get-RotateCalls | Where-Object { $_ -like 'pe-test|*' }) }
+  function Get-TriageRotateCalls { @(Get-RotateCalls | Where-Object { $_ -like 'ar-test|*' }) }
+
+  # ===== fleet #471, one-pass triage: the Arbiter is the triage seat, so the triage wake and its finalize step run under arbiter-live =====
+  # TW-1..TW-5. principal-live is never read by the wake: where a case sets it, it changes nothing.
+  $seatRows = $idleLeadRows.TrimEnd(']') + ',{"id":"job-ar","name":"ar-test","state":"working","status":"idle","pid":14,"startedAt":' + $leadStart + '}]'
+  $twHash = & node -e "process.stdout.write(require(process.argv[1]).normalizeIssue({ number: 1, body: 'Body of the ticket\n\n## Premises\n\na.js: x @abcdef1' }).bodyHash)" "$testRoot\bin\triage.js"
+  $twProposal = "## Triage proposal (advisory)`nClassification: bug`nRoot cause: x`nRuling: none needed`nScope: lists exactly a.js`nPremises:`n  a.js: x @abcdef1 verified @abcdef2`nBlocked_by: none`nTier: sonnet`nOpen for Cory: none"
+  $twIssue = { param($n, $approval) '{"number":' + $n + ',"title":"T","url":"https://github.com/owner/repo/issues/' + $n + '","body":"Body of the ticket\n\n## Premises\n\na.js: x @abcdef1","createdAt":"2026-09-02T00:00:00.000Z","labels":["triage-proposed"],"assignees":[],"comments":[{"id":"p' + $n + '","url":"https://x/p' + $n + '","author":"fleet-bot","body":"' + ($twProposal -replace "`n", '\n') + '","createdAt":"2026-09-10T00:00:00.000Z"}' + $(if ($approval) { ',{"id":"a' + $n + '","url":"https://x/a' + $n + '","author":"cory-owner","body":"' + $approval + '","createdAt":"2026-09-11T00:00:00.000Z"}' }) + ']}' }
+  $twLedger = { param($numbers) (@($numbers | ForEach-Object { '{"schemaVersion":1,"kind":"proposed","tenant":"test","at":"2026-09-10T00:00:00.000Z","actor":"arbiter","issue":' + $_ + ',"bodyHash":"' + $twHash + '","commentUrl":"https://x/p' + $_ + '","model":"fable"}' }) -join "`n") + "`n" }
+  $twUnrouted = '{"number":601,"title":"Unrouted","url":"https://github.com/owner/repo/issues/601","body":"Something is off.","createdAt":"2026-09-02T00:00:00.000Z","labels":[],"assignees":[],"comments":[]}'
+  [IO.Directory]::CreateDirectory("$testRoot\state\triage") | Out-Null
+  # TW-1: arbiter-live present, principal-live absent, a ticket awaiting triage, ar-test idle: the triage wake rotates ar-test and nothing names pe-test.
+  Remove-Item "$testRoot\state\flags\principal-live", "$testRoot\state\watchdog\triage-wake.json", "$testRoot\state\watchdog\triage-wake-arbiter.json", "$testRoot\state\triage\test.jsonl" -ErrorAction SilentlyContinue
+  Write-Utf8 "$testRoot\state\flags\arbiter-live" 'x'
+  Write-Utf8 $triageFixture ('[' + $twUnrouted + ']')
+  Set-AgentsRows $seatRows
+  Set-Heartbeat 'ar-test' 5
+  $rotTW1 = @(Get-RotateCalls).Count
+  $twRun1 = Run-Watchdog
+  $twWake1 = @($twRun1.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
+  $twCalls1 = @(@(Get-RotateCalls) | Select-Object -Skip $rotTW1)
+  Assert-True ($twWake1.decision -eq 'woken' -and "$($twWake1.principal)" -eq 'ar-test') "TW-1: an idle arbiter seat with a ticket awaiting triage must be woken by the triage wake (got $($twWake1.decision): $($twWake1.reason); error=$($twWake1.frontierError))"
+  Assert-True ($twCalls1 -contains 'ar-test|ticket #601') "TW-1: the triage wake must go through rotate.ps1 -Wake for ar-test with the evidence (calls: $($twCalls1 -join ' / '))"
+  Assert-True (@($twCalls1 | Where-Object { $_ -like 'pe-test|*' }).Count -eq 0) 'TW-1: nothing may name pe-test'
+  # TW-2: arbiter-live absent, principal-live present, an exact Approved on the frontier: shadow, its reason names arbiter-live, no rotate, no finalize.
+  Remove-Item "$testRoot\state\flags\arbiter-live", "$testRoot\state\watchdog\triage-wake.json" -ErrorAction SilentlyContinue
+  Write-Utf8 "$testRoot\state\flags\principal-live" 'x'
+  Write-Utf8 $triageFixture ('[' + (& $twIssue 610 'Approved') + ']')
+  Write-Utf8 "$testRoot\state\triage\test.jsonl" (& $twLedger @(610))
+  $rotTW2 = @(Get-RotateCalls).Count
+  $finTW2 = @(Get-AlertLines | Where-Object { ($_ | ConvertFrom-Json).kind -eq 'triage-finalize' }).Count
+  $twRun2 = Run-Watchdog
+  $twWake2 = @($twRun2.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
+  Assert-True ($twWake2.decision -eq 'shadow' -and "$($twWake2.reason)" -match 'arbiter-live') "TW-2: without arbiter-live the triage wake must be shadow, its reason naming arbiter-live (got $($twWake2.decision): $($twWake2.reason))"
+  Assert-True (@(Get-RotateCalls).Count -eq $rotTW2) 'TW-2: shadow must not rotate ar-test'
+  Assert-True (@(@(Get-Content $triageFixture -Raw | ConvertFrom-Json)[0].labels) -contains 'triage-proposed') 'TW-2: without arbiter-live the finalize step must not run (the approval stays on its marker)'
+  Assert-True (@(Get-AlertLines | Where-Object { ($_ | ConvertFrom-Json).kind -eq 'triage-finalize' }).Count -eq $finTW2) 'TW-2: no finalize audit line may be written'
+  # TW-5: arbiter-live present, principal-live absent: the finalize step runs under arbiter-live and finalizes the exact Approved by script.
+  Remove-Item "$testRoot\state\flags\principal-live", "$testRoot\state\watchdog\triage-wake.json" -ErrorAction SilentlyContinue
+  Write-Utf8 "$testRoot\state\flags\arbiter-live" 'x'
+  Write-Utf8 $triageFixture ('[' + (& $twIssue 610 'Approved') + ']')
+  Write-Utf8 "$testRoot\state\triage\test.jsonl" (& $twLedger @(610))
+  $twRun5 = Run-Watchdog
+  $twWake5 = @($twRun5.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
+  $twFix5 = @(Get-Content $triageFixture -Raw | ConvertFrom-Json)[0]
+  Assert-True (@($twFix5.labels) -contains 'ready-for-agent' -and @($twFix5.labels) -notcontains 'triage-proposed') "TW-5: with arbiter-live the finalize step must finalize an exact Approved by script (labels: $(@($twFix5.labels) -join ','); error=$($twWake5.frontierError); finalize=$(($twWake5.finalize | ConvertTo-Json -Compress -Depth 5)))"
+  Assert-True ((@($twWake5.finalize.finalized) | ForEach-Object { $_.issue }) -contains 610) 'TW-5: the tick record must name the issue the script finalized'
+  # TW-3: a ticket awaiting triage and a proposal awaiting a Verdict for the same tenant, ar-test idle: exactly one rotate call for ar-test, the triage wake's, and the arbiter wake records none.
+  Remove-Item "$testRoot\state\watchdog\triage-wake.json", "$testRoot\state\watchdog\triage-wake-arbiter.json" -ErrorAction SilentlyContinue
+  Write-Utf8 $triageFixture ('[' + $twUnrouted + ',' + (& $twIssue 620 $null) + ']')
+  Write-Utf8 "$testRoot\state\triage\test.jsonl" (& $twLedger @(620))
+  $rotTW3 = @(Get-RotateCalls).Count
+  $twRun3 = Run-Watchdog
+  $twWake3 = @($twRun3.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
+  $twArb3 = @($twRun3.arbiterWakes | Where-Object { $_.tenant -eq 'test' })[0]
+  $twCalls3 = @(@(Get-RotateCalls) | Select-Object -Skip $rotTW3 | Where-Object { $_ -like 'ar-test|*' })
+  Assert-True ($twCalls3.Count -eq 1 -and $twCalls3[0] -eq 'ar-test|ticket #601') "TW-3: one tick must make exactly one rotate call for ar-test, the triage wake's (calls: $($twCalls3 -join ' / '))"
+  Assert-True ($twWake3.decision -eq 'woken') "TW-3: the triage wake must deliver its wake (got $($twWake3.decision): $($twWake3.reason))"
+  Assert-True ($twArb3.decision -eq 'none' -and "$($twArb3.reason)" -eq 'woken by the triage wake this tick') "TW-3: the arbiter wake must record none, woken by the triage wake this tick (got $($twArb3.decision): $($twArb3.reason))"
+  # TW-4: only a proposal awaiting a Verdict (the triage frontier empty): the arbiter wake wakes ar-test as it does without the triage wake.
+  Remove-Item "$testRoot\state\watchdog\triage-wake.json", "$testRoot\state\watchdog\triage-wake-arbiter.json" -ErrorAction SilentlyContinue
+  Write-Utf8 $triageFixture ('[' + (& $twIssue 620 $null) + ']')
+  $rotTW4 = @(Get-RotateCalls).Count
+  $twRun4 = Run-Watchdog
+  $twWake4 = @($twRun4.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
+  $twArb4 = @($twRun4.arbiterWakes | Where-Object { $_.tenant -eq 'test' })[0]
+  $twCalls4 = @(@(Get-RotateCalls) | Select-Object -Skip $rotTW4)
+  Assert-True ($twArb4.decision -eq 'woken' -and $twCalls4 -contains 'ar-test|verdict #620') "TW-4: a proposal awaiting a Verdict must wake ar-test through the arbiter wake (got $($twArb4.decision): $($twArb4.reason); calls: $($twCalls4 -join ' / '))"
+  Assert-True ($twWake4.decision -eq 'none') "TW-4: with the triage frontier empty the triage wake must not rotate (got $($twWake4.decision): $($twWake4.reason))"
+  # Cleanup: the T-series starts with no triage state, no arbiter-live and an empty rotate log.
+  Remove-Item "$testRoot\state\flags\arbiter-live", "$testRoot\state\flags\principal-live", "$testRoot\state\triage\test.jsonl", "$testRoot\state\watchdog\triage-wake.json", "$testRoot\state\watchdog\triage-wake-arbiter.json", "$testRoot\rotate-calls.txt" -ErrorAction SilentlyContinue
+  Write-Utf8 $triageFixture ('[' + $twUnrouted + ']')
 
   # Case T1: flag absent -> shadow: the frontier is recorded to the shadow file, nothing is rotated.
   Set-AgentsRows $idleLeadRows
   $t1 = Run-Watchdog
   $tw1 = @($t1.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
-  Assert-True ($null -ne $tw1 -and $tw1.decision -eq 'shadow') "without principal-live the triage wake must be shadow (got $($tw1 | ConvertTo-Json -Compress -Depth 5))"
+  Assert-True ($null -ne $tw1 -and $tw1.decision -eq 'shadow') "without arbiter-live the triage wake must be shadow (got $($tw1 | ConvertTo-Json -Compress -Depth 5))"
   Assert-True ((@($tw1.evidence) -join ' ') -match 'ticket #601') 'the shadow record must name the ticket'
   Assert-True (Test-Path "$testRoot\state\watchdog\triage-frontier.json") 'the shadow file must be written'
   $shadow1 = Get-Content "$testRoot\state\watchdog\triage-frontier.json" -Raw | ConvertFrom-Json
   Assert-True ($shadow1.live -eq $false -and (@(@($shadow1.tenants)[0].proposeNow) -contains 601)) 'the shadow file must carry the frontier'
-  Assert-True (@(Get-TriageRotateCalls).Count -eq 0) 'shadow must not rotate the principal'
+  Assert-True (@(Get-TriageRotateCalls).Count -eq 0) 'shadow must not rotate the arbiter'
 
-  # Case T2: flag present, principal rostered and idle, frontier non-empty -> one wake through rotate.ps1 -Wake, one triage-wake alert.
-  Write-Utf8 "$testRoot\state\flags\principal-live" 'x'
-  Write-Utf8 "$testRoot\roster.json" '{"cap":6,"sessions":[{"name":"dispatcher","role":"dispatcher","parent":"cory"},{"name":"sentinel","role":"sentinel","parent":"dispatcher"},{"name":"pl-test","role":"project-lead","parent":"dispatcher","tenant":"test"},{"name":"pe-test","role":"principal","parent":"dispatcher","tenant":"test"}]}'
-  $principalRows = $idleLeadRows.TrimEnd(']') + ',{"id":"job-pe","name":"pe-test","state":"working","status":"idle","pid":14,"startedAt":' + $leadStart + '}]'
-  Set-AgentsRows $principalRows
-  Set-Heartbeat 'pe-test' 5
+  # Case T2: flag present, arbiter rostered and idle, frontier non-empty -> one wake through rotate.ps1 -Wake, one triage-wake alert.
+  Write-Utf8 "$testRoot\state\flags\arbiter-live" 'x'
+  Write-Utf8 "$testRoot\roster.json" '{"cap":6,"sessions":[{"name":"dispatcher","role":"dispatcher","parent":"cory"},{"name":"sentinel","role":"sentinel","parent":"dispatcher"},{"name":"pl-test","role":"project-lead","parent":"dispatcher","tenant":"test"},{"name":"ar-test","role":"arbiter","parent":"dispatcher","tenant":"test"}]}'
+  Set-AgentsRows $seatRows
+  Set-Heartbeat 'ar-test' 5
   $alertsBefore = @(Get-AlertLines).Count
   $t2 = Run-Watchdog
   $tw2 = @($t2.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
-  Assert-True ($tw2.decision -eq 'woken') "an idle principal with a frontier must be woken (got $($tw2.decision): $($tw2.reason); error=$($tw2.frontierError))"
-  Assert-True (@(Get-TriageRotateCalls) -contains 'pe-test|ticket #601') 'the triage wake must go through rotate.ps1 -Wake with the evidence'
+  Assert-True ($tw2.decision -eq 'woken') "an idle arbiter with a frontier must be woken (got $($tw2.decision): $($tw2.reason); error=$($tw2.frontierError))"
+  Assert-True (@(Get-TriageRotateCalls) -contains 'ar-test|ticket #601') 'the triage wake must go through rotate.ps1 -Wake with the evidence'
   $alerts2 = @(Get-AlertLines)
   Assert-True ($alerts2.Count -eq $alertsBefore + 1 -and ($alerts2[-1] | ConvertFrom-Json).kind -eq 'triage-wake') 'every executed triage wake must write one alert audit line'
   Assert-True (Test-Path "$testRoot\state\watchdog\triage-wake.json") 'the triage wake state must be recorded'
@@ -1580,15 +1650,15 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   $tw3 = @($t3.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
   Assert-True ($tw3.decision -eq 'cooldown') "identical evidence inside the cooldown must not wake again (got $($tw3.decision))"
 
-  # Case T3b (fleet #359): a failed principal wake (no live-roster entry for the Principal) is failed, not deferred, and pages wake-failed:pe-test at high.
+  # Case T3b (fleet #359): a failed arbiter wake (no live-roster entry for the arbiter) is failed, not deferred, and pages wake-failed:ar-test at high.
   Remove-Item "$testRoot\state\watchdog\triage-wake.json" -ErrorAction SilentlyContinue
   $env:MOCK_ROTATE_FAIL = '1'
   $t3b = Run-Watchdog
   Remove-Item Env:MOCK_ROTATE_FAIL
   $tw3b = @($t3b.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
-  Assert-True ($tw3b.decision -eq 'failed' -and "$($tw3b.reason)" -match 'no active live-roster entry') "a failed principal rotation must be recorded as failed, not deferred (got $($tw3b.decision): $($tw3b.reason))"
-  Assert-True (@($t3b.conditions) -contains 'wake-failed:pe-test') 'a failed principal wake must raise wake-failed:pe-test'
-  Assert-True (@($t3b.newlyPaged | Where-Object { $_.key -eq 'wake-failed:pe-test' })[0].priority -eq 'high') 'wake-failed must page at high'
+  Assert-True ($tw3b.decision -eq 'failed' -and "$($tw3b.reason)" -match 'no active live-roster entry') "a failed arbiter rotation must be recorded as failed, not deferred (got $($tw3b.decision): $($tw3b.reason))"
+  Assert-True (@($t3b.conditions) -contains 'wake-failed:ar-test') 'a failed arbiter wake must raise wake-failed:ar-test'
+  Assert-True (@($t3b.newlyPaged | Where-Object { $_.key -eq 'wake-failed:ar-test' })[0].priority -eq 'high') 'wake-failed must page at high'
 
   # Case T3c (fleet #359): the same board with a deferred outcome (a boundary wait) stays deferred and raises no wake-failed.
   Remove-Item "$testRoot\state\watchdog\triage-wake.json" -ErrorAction SilentlyContinue
@@ -1596,32 +1666,33 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   $t3c = Run-Watchdog
   Remove-Item Env:MOCK_ROTATE_DEFER
   $tw3c = @($t3c.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
-  Assert-True ($tw3c.decision -eq 'deferred' -and -not (@($t3c.conditions) -contains 'wake-failed:pe-test')) "a deferred principal rotation must stay deferred and raise no wake-failed (got $($tw3c.decision); conditions $(@($t3c.conditions) -join ','))"
+  Assert-True ($tw3c.decision -eq 'deferred' -and -not (@($t3c.conditions) -contains 'wake-failed:ar-test')) "a deferred arbiter rotation must stay deferred and raise no wake-failed (got $($tw3c.decision); conditions $(@($t3c.conditions) -join ','))"
 
-  # Case T4: a busy principal is not woken.
+  # Case T4: a busy arbiter is not woken.
   Remove-Item "$testRoot\state\watchdog\triage-wake.json" -ErrorAction SilentlyContinue
-  Set-AgentsRows ($principalRows.Replace('"status":"idle","pid":14', '"status":"busy","pid":14'))
+  Set-AgentsRows ($seatRows.Replace('"status":"idle","pid":14', '"status":"busy","pid":14'))
   $t4 = Run-Watchdog
   $tw4 = @($t4.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
-  Assert-True ($tw4.decision -eq 'none' -and $tw4.reason -match 'not idle') "a busy principal must not be woken (got $($tw4.decision): $($tw4.reason))"
+  Assert-True ($tw4.decision -eq 'none' -and $tw4.reason -match 'not idle') "a busy arbiter must not be woken (got $($tw4.decision): $($tw4.reason))"
 
   # Case T5: every issue routed -> nothing to wake for.
-  Set-AgentsRows $principalRows
+  Set-AgentsRows $seatRows
   Write-Utf8 $triageFixture '[{"number":602,"title":"Ready","url":"https://github.com/owner/repo/issues/602","body":"x","createdAt":"2026-09-02T00:00:00.000Z","labels":["ready-for-agent"],"assignees":[],"comments":[]}]'
   $t5 = Run-Watchdog
   $tw5 = @($t5.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
   Assert-True ($tw5.decision -eq 'none' -and $tw5.reason -match 'nothing to wake for') "a routed-only board must not wake (got $($tw5.decision): $($tw5.reason))"
 
   # Case T5b (#207): an exact `Approved` is finalized by the script before the frontier is read,
-  # so the principal is not woken for it; a qualified approval still wakes the principal.
+  # so the arbiter is not woken for it; a qualified approval still wakes the arbiter.
   $t5bHash = & node -e "process.stdout.write(require(process.argv[1]).normalizeIssue({ number: 1, body: 'Body of the ticket\n\n## Premises\n\na.js: x @abcdef1' }).bodyHash)" "$testRoot\bin\triage.js"
   $t5bProposal = "## Triage proposal (advisory)`nClassification: bug`nRoot cause: x`nRuling: none needed`nScope: lists exactly a.js`nPremises:`n  a.js: x @abcdef1 verified @abcdef2`nBlocked_by: none`nTier: sonnet`nOpen for Cory: none"
   $t5bIssue = { param($n, $approval) '{"number":' + $n + ',"title":"T","url":"https://github.com/owner/repo/issues/' + $n + '","body":"Body of the ticket\n\n## Premises\n\na.js: x @abcdef1","createdAt":"2026-09-02T00:00:00.000Z","labels":["triage-proposed"],"assignees":[],"comments":[{"id":"p' + $n + '","url":"https://x/p' + $n + '","author":"fleet-bot","body":"' + ($t5bProposal -replace "`n", '\n') + '","createdAt":"2026-09-10T00:00:00.000Z"},{"id":"a' + $n + '","url":"https://x/a' + $n + '","author":"cory-owner","body":"' + $approval + '","createdAt":"2026-09-11T00:00:00.000Z"}]}' }
   Write-Utf8 $triageFixture ('[' + (& $t5bIssue 610 'Approved') + ',' + (& $t5bIssue 611 'Approved, but skip the second premise') + ']')
   New-Item -ItemType Directory -Force "$testRoot\state\triage" | Out-Null
-  Write-Utf8 "$testRoot\state\triage\test.jsonl" (((@(610, 611) | ForEach-Object { '{"schemaVersion":1,"kind":"proposed","tenant":"test","at":"2026-09-10T00:00:00.000Z","actor":"principal","issue":' + $_ + ',"bodyHash":"' + $t5bHash + '","commentUrl":"https://x/p' + $_ + '","model":"fable"}' }) -join "`n") + "`n")
+  Write-Utf8 "$testRoot\state\triage\test.jsonl" (((@(610, 611) | ForEach-Object { '{"schemaVersion":1,"kind":"proposed","tenant":"test","at":"2026-09-10T00:00:00.000Z","actor":"arbiter","issue":' + $_ + ',"bodyHash":"' + $t5bHash + '","commentUrl":"https://x/p' + $_ + '","model":"fable"}' }) -join "`n") + "`n")
   $callsBefore5b = @(Get-TriageRotateCalls).Count
   $alertsBefore5b = @(Get-AlertLines).Count
+  $finBefore5b = @(Get-AlertLines | Where-Object { ($_ | ConvertFrom-Json).kind -eq 'triage-finalize' }).Count   # TW-5 also finalizes: count this tick's line only
   $t5b = Run-Watchdog
   $tw5b = @($t5b.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
   $fixture5b = Get-Content $triageFixture -Raw | ConvertFrom-Json
@@ -1632,12 +1703,12 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   Assert-True (@($issue611.labels) -contains 'triage-proposed' -and @($issue611.comments).Count -eq 2) 'a qualified approval must be left untouched by the script'
   Assert-True ((Get-Content "$testRoot\state\triage\test.jsonl" -Raw) -match '"kind":"finalized","tenant":"test","at":"[^"]+","actor":"finalize-script","issue":610') 'the finalize must be on the ledger'
   Assert-True ((@($tw5b.finalize.finalized) | ForEach-Object { $_.issue }) -contains 610) 'the tick record must name what the script finalized'
-  Assert-True ($tw5b.decision -eq 'woken' -and @($tw5b.evidence).Count -eq 1 -and "$($tw5b.evidence[0])" -eq 'approval #611') "the principal must be woken only for the qualified approval (got $($tw5b.decision): $(@($tw5b.evidence) -join '; '))"
-  Assert-True (@(Get-TriageRotateCalls)[-1] -eq 'pe-test|approval #611') 'the wake digest must not name the finalized approval'
-  Assert-True (@(Get-AlertLines).Count -eq $alertsBefore5b + 2 -and (@(Get-AlertLines) | Where-Object { ($_ | ConvertFrom-Json).kind -eq 'triage-finalize' }).Count -eq 1) 'a finalize must leave one triage-finalize audit line (beside the wake alert)'
-  # A tick with the principal not live or PAUSE set finalizes nothing.
+  Assert-True ($tw5b.decision -eq 'woken' -and @($tw5b.evidence).Count -eq 1 -and "$($tw5b.evidence[0])" -eq 'approval #611') "the arbiter must be woken only for the qualified approval (got $($tw5b.decision): $(@($tw5b.evidence) -join '; '))"
+  Assert-True (@(Get-TriageRotateCalls)[-1] -eq 'ar-test|approval #611') 'the wake digest must not name the finalized approval'
+  Assert-True (@(Get-AlertLines).Count -eq $alertsBefore5b + 2 -and (@(Get-AlertLines) | Where-Object { ($_ | ConvertFrom-Json).kind -eq 'triage-finalize' }).Count -eq $finBefore5b + 1) 'a finalize must leave one triage-finalize audit line (beside the wake alert)'
+  # A tick with the arbiter not live or PAUSE set finalizes nothing.
   Write-Utf8 $triageFixture ('[' + (& $t5bIssue 612 'Approved') + ']')
-  Write-Utf8 "$testRoot\state\triage\test.jsonl" ('{"schemaVersion":1,"kind":"proposed","tenant":"test","at":"2026-09-10T00:00:00.000Z","actor":"principal","issue":612,"bodyHash":"' + $t5bHash + '","commentUrl":"https://x/p612","model":"fable"}' + "`n")
+  Write-Utf8 "$testRoot\state\triage\test.jsonl" ('{"schemaVersion":1,"kind":"proposed","tenant":"test","at":"2026-09-10T00:00:00.000Z","actor":"arbiter","issue":612,"bodyHash":"' + $t5bHash + '","commentUrl":"https://x/p612","model":"fable"}' + "`n")
   Write-Utf8 "$testRoot\state\PAUSE" 'reason=test; setAt=now; until='
   $null = Run-Watchdog
   Remove-Item "$testRoot\state\PAUSE" -ErrorAction SilentlyContinue
@@ -1645,30 +1716,31 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   Remove-Item "$testRoot\state\triage\test.jsonl" -ErrorAction SilentlyContinue
   Remove-Item "$testRoot\state\watchdog\triage-wake.json" -ErrorAction SilentlyContinue
   Write-Utf8 $triageFixture '[{"number":602,"title":"Ready","url":"https://github.com/owner/repo/issues/602","body":"x","createdAt":"2026-09-02T00:00:00.000Z","labels":["ready-for-agent"],"assignees":[],"comments":[]}]'
-  # Case T5r (#204): a record the Principal escalated that left escalated wakes the Principal, naming it; a lead's
-  # escalation resolving does not, and the Principal's resolution does not wake the lead.
+  # Case T5r (#204): a record a pe- session escalated wakes the seat, naming it (the -Recipient principal branch counts pe- raisers
+  # only, inert for live lines since fleet #471, kept here as the test of its watermark); a lead's
+  # escalation resolving does not, and the arbiter's resolution does not wake the lead.
   Remove-Item "$testRoot\state\watchdog\triage-wake.json", "$testRoot\state\watchdog\frontier-wake.json" -ErrorAction SilentlyContinue
   Write-Utf8 "$testRoot\state\watch\wake-outbox.jsonl" ((New-ResolutionLine 12 'issue-40' 'escalated' 'ci-wait' 'pl-test' 'cory') + "`n")
   $callsBeforeT5r = @(Get-TriageRotateCalls).Count
   $t5r0 = Run-Watchdog
-  Assert-True (@(Get-TriageRotateCalls).Count -eq $callsBeforeT5r) "a lead's resolution must not wake the Principal (got $((@($t5r0.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]).decision))"
+  Assert-True (@(Get-TriageRotateCalls).Count -eq $callsBeforeT5r) "a lead's resolution must not wake the arbiter (got $((@($t5r0.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]).decision))"
   Write-Utf8 "$testRoot\state\watch\wake-outbox.jsonl" ((New-ResolutionLine 12 'issue-41' 'escalated' 'implementing' 'pe-test' 'cory') + "`n")
   $leadCallsBeforeT5r = @(Get-RotateCalls | Where-Object { $_ -like 'pl-test|*' }).Count
   $t5r = Run-Watchdog
   $tw5r = @($t5r.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
-  Assert-True ($tw5r.decision -eq 'woken' -and ((@($tw5r.evidence) -join '; ') -match 'resolved test:issue-41 escalated -> implementing')) "an idle principal must be woken for a resolved escalation it raised (got $($tw5r.decision): $($tw5r.reason); $(@($tw5r.evidence) -join '; '))"
-  Assert-True (@(Get-TriageRotateCalls) -contains ('pe-test|' + (@($tw5r.evidence) -join '; '))) 'the Principal wake must carry the resolution as its reason'
-  Assert-True (@(Get-RotateCalls | Where-Object { $_ -like 'pl-test|*' }).Count -eq $leadCallsBeforeT5r) "the Principal's resolution must not wake the lead"
+  Assert-True ($tw5r.decision -eq 'woken' -and ((@($tw5r.evidence) -join '; ') -match 'resolved test:issue-41 escalated -> implementing')) "an idle arbiter must be woken for a resolved escalation it raised (got $($tw5r.decision): $($tw5r.reason); $(@($tw5r.evidence) -join '; '))"
+  Assert-True (@(Get-TriageRotateCalls) -contains ('ar-test|' + (@($tw5r.evidence) -join '; '))) 'the arbiter wake must carry the resolution as its reason'
+  Assert-True (@(Get-RotateCalls | Where-Object { $_ -like 'pl-test|*' }).Count -eq $leadCallsBeforeT5r) "the arbiter's resolution must not wake the lead"
   $t5rDelivered = @(Get-TriageRotateCalls).Count
   [void](Run-Watchdog)
-  Assert-True (@(Get-TriageRotateCalls).Count -eq $t5rDelivered) 'a delivered Principal resolution must not wake again (watermark)'
+  Assert-True (@(Get-TriageRotateCalls).Count -eq $t5rDelivered) 'a delivered arbiter resolution must not wake again (watermark)'
   Write-Utf8 "$testRoot\state\watch\wake-outbox.jsonl" ''
 
-  # Case T5r2 (#344): a Principal-raised resolution older than the Principal's launch still wakes it while its record
+  # Case T5r2 (#344): a pe- raised resolution older than the seat's launch still wakes it while its record
   # is in the line's `to` state, once; a record that moved on does not.
   $savedRoster344 = if (Test-Path "$testRoot\state\roster.json") { Get-Content "$testRoot\state\roster.json" -Raw } else { $null }
   $savedActive344 = if (Test-Path "$testRoot\state\work\active.json") { Get-Content "$testRoot\state\work\active.json" -Raw } else { $null }
-  Write-Utf8 "$testRoot\state\roster.json" ('{"sessions":[{"name":"pe-test","role":"principal","tenant":"test","status":"active","launchedAt":"' + (Get-Date).ToUniversalTime().AddMinutes(-30).ToString('o') + '"}]}')
+  Write-Utf8 "$testRoot\state\roster.json" ('{"sessions":[{"name":"ar-test","role":"arbiter","tenant":"test","status":"active","launchedAt":"' + (Get-Date).ToUniversalTime().AddMinutes(-30).ToString('o') + '"}]}')
   Write-Utf8 "$testRoot\state\watch\wake-outbox.jsonl" ((New-ResolutionLine 60 'issue-42' 'escalated' 'implementing' 'pe-test' 'cory') + "`n")
   foreach ($t5r2 in @(@{ state = 'review'; woken = $false }, @{ state = 'implementing'; woken = $true })) {
     Write-Utf8 "$testRoot\state\work\active.json" ('{"schemaVersion":1,"records":{"test:issue-42":{"tenant":"test","issue":42,"state":"' + $t5r2.state + '"}}}')
@@ -1677,18 +1749,19 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
     $t5r2Run = Run-Watchdog
     $t5r2Wake = @($t5r2Run.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
     if ($t5r2.woken) {
-      Assert-True ($t5r2Wake.decision -eq 'woken' -and ((@($t5r2Wake.evidence) -join '; ') -match 'resolved test:issue-42 escalated -> implementing') -and @(Get-TriageRotateCalls).Count -eq $t5r2Before + 1) "T5r2: a pe- resolution older than the Principal's launch must wake it while its record is still in the to state (got $($t5r2Wake.decision): $($t5r2Wake.reason))"
+      Assert-True ($t5r2Wake.decision -eq 'woken' -and ((@($t5r2Wake.evidence) -join '; ') -match 'resolved test:issue-42 escalated -> implementing') -and @(Get-TriageRotateCalls).Count -eq $t5r2Before + 1) "T5r2: a pe- resolution older than the arbiter's launch must wake it while its record is still in the to state (got $($t5r2Wake.decision): $($t5r2Wake.reason))"
       [void](Run-Watchdog)
-      Assert-True (@(Get-TriageRotateCalls).Count -eq $t5r2Before + 1) 'T5r2: the next tick must not wake the Principal again'
+      Assert-True (@(Get-TriageRotateCalls).Count -eq $t5r2Before + 1) 'T5r2: the next tick must not wake the arbiter again'
     } else {
-      Assert-True (@(Get-TriageRotateCalls).Count -eq $t5r2Before) "T5r2: an older pe- resolution whose record moved on must not wake the Principal (got $($t5r2Wake.decision))"
+      Assert-True (@(Get-TriageRotateCalls).Count -eq $t5r2Before) "T5r2: an older pe- resolution whose record moved on must not wake the arbiter (got $($t5r2Wake.decision))"
     }
   }
   if ($null -ne $savedRoster344) { Write-Utf8 "$testRoot\state\roster.json" $savedRoster344 } else { Remove-Item "$testRoot\state\roster.json" -ErrorAction SilentlyContinue }
   if ($null -ne $savedActive344) { Write-Utf8 "$testRoot\state\work\active.json" $savedActive344 } else { Remove-Item "$testRoot\state\work\active.json" -ErrorAction SilentlyContinue }
+  Write-Utf8 "$testRoot\state\watch\wake-outbox.jsonl" ''   # the T5r2 pe- raised line would otherwise be triage evidence in the later cases (T8b)
   Remove-Item "$testRoot\state\watchdog\triage-wake.json" -ErrorAction SilentlyContinue
 
-  # Case T6a (#233): the single `tick` call dies outright on the live principal-live path (a node shim
+  # Case T6a (#233): the single `tick` call dies outright on the live arbiter-live path (a node shim
   # refuses `tick` and runs every other command for real). The finalize failure is recorded and the
   # plain `frontier` still runs once as a fallback, so the wake evidence is not lost: the frontier is
   # produced, frontierError stays empty, and the finalize error is on the tick record.
@@ -1728,10 +1801,10 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
     Assert-True ((@($tw6c.finalize.finalized) | ForEach-Object { $_.issue }) -contains 777 -and -not $tw6c.finalize.error) "the finalize result must survive a frontier failure (got $(($tw6c.finalize | ConvertTo-Json -Compress -Depth 4)))"
     Assert-True ("$($tw6c.frontierError)" -match 'after the finalize' -and $tw6c.decision -eq 'none' -and $tw6c.reason -match 'fail closed') "a frontierError must be recorded and wake nothing (got $($tw6c.decision): $($tw6c.reason); $($tw6c.frontierError))"
     Assert-True (@(Get-TriageRotateCalls).Count -eq $callsBefore6c) 'a frontier failure after a finalize must not rotate'
-    # ticket 453: T6c is the first unreadable tick under principal-live, so it pages the Principal's frontier at normal priority,
+    # ticket 453: T6c is the first unreadable tick under arbiter-live, so it pages the arbiter's frontier at normal priority,
     # naming the tenant and the error. Case T6 below sees the same frontier still unreadable and must not page it again.
-    Assert-True (@($t6c.conditions) -contains 'triage-frontier-unreadable:principal:test') 'an unreadable Principal frontier must raise its tenant condition'
-    Assert-True (@($t6c.newlyPaged | Where-Object { $_.key -eq 'triage-frontier-unreadable:principal:test' }).Count -eq 0 -and @(Get-KeyPageLines453 'triage-frontier-unreadable:principal:test').Count -eq $t6cPagesBefore453) 'the first unreadable Principal frontier must show its condition and no Page (20-minute grace)'
+    Assert-True (@($t6c.conditions) -contains 'triage-frontier-unreadable:principal:test') 'an unreadable arbiter frontier must raise its tenant condition'
+    Assert-True (@($t6c.newlyPaged | Where-Object { $_.key -eq 'triage-frontier-unreadable:principal:test' }).Count -eq 0 -and @(Get-KeyPageLines453 'triage-frontier-unreadable:principal:test').Count -eq $t6cPagesBefore453) 'the first unreadable arbiter frontier must show its condition and no Page (20-minute grace)'
     Assert-True ((Get-Content "$testRoot\state\watchdog\banner.txt" -Raw) -match 'triage-frontier-unreadable:principal:test: .*test.*after the finalize') 'the unreadable-frontier page must name the tenant and carry the error'
     Assert-True ((@(Get-AlertLines | Where-Object { ($_ | ConvertFrom-Json).kind -eq 'triage-finalize' }).Count) -ge 1 -and @(Get-AlertLines).Count -eq $alertsBefore6c + 1) 'the finalize audit line must survive a frontier failure'
   } finally {
@@ -1752,11 +1825,11 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   $tw6 = @($t6.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]
   Assert-True ("$($tw6.frontierError)" -ne '' -and $tw6.decision -eq 'none' -and $tw6.reason -match 'fail closed') "an unreadable frontier must fail closed (got $($tw6.decision): $($tw6.reason); error=$($tw6.frontierError))"
   Assert-True (@(Get-TriageRotateCalls).Count -eq $callsBefore6) 'an unreadable frontier must not rotate'
-  # ticket 453: the Principal's frontier is still unreadable here, so its condition stands and pages once, after the 20-minute grace.
-  Assert-True (@($t6.conditions) -contains 'triage-frontier-unreadable:principal:test') 'a still-unreadable Principal frontier must keep its condition standing'
+  # ticket 453: the arbiter's frontier is still unreadable here, so its condition stands and pages once, after the 20-minute grace.
+  Assert-True (@($t6.conditions) -contains 'triage-frontier-unreadable:principal:test') 'a still-unreadable arbiter frontier must keep its condition standing'
   $t6Pages453 = @(Get-KeyPageLines453 'triage-frontier-unreadable:principal:test')
-  Assert-True ($t6Pages453.Count -eq $t6PagesBefore453 + 1 -and $t6Pages453[-1].priority -eq 'normal') 'an unreadable Principal frontier still standing 20 minutes on must page once at normal priority'
-  Assert-True ((Get-Content "$testRoot\state\watchdog\banner.txt" -Raw) -match 'triage-frontier-unreadable:principal:test: .*test.*triage\.js') 'the Principal condition must name the tenant and carry the triage error'
+  Assert-True ($t6Pages453.Count -eq $t6PagesBefore453 + 1 -and $t6Pages453[-1].priority -eq 'normal') 'an unreadable arbiter frontier still standing 20 minutes on must page once at normal priority'
+  Assert-True ((Get-Content "$testRoot\state\watchdog\banner.txt" -Raw) -match 'triage-frontier-unreadable:principal:test: .*test.*triage\.js') 'the arbiter condition must name the tenant and carry the triage error'
   Assert-True ("$($tw6.finalize.error)" -match 'did not complete') "the failed tick must be recorded as the finalize error (got $(($tw6.finalize | ConvertTo-Json -Compress -Depth 4)))"
   $env:FLEET_TRIAGE_ISSUES_FIXTURE = $triageFixture
 
@@ -1785,39 +1858,39 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   $t7 = Run-Watchdog
   Assert-True (@($t7.triageWakes).Count -eq 0) 'the flag must disable the triage wake'
   Remove-Item "$testRoot\state\flags\triage-wake-off"
-  Remove-Item "$testRoot\state\flags\principal-live"
+  Remove-Item "$testRoot\state\flags\arbiter-live"
 
   # Case T8 (ADR 0017): the arbiter wake is the triage wake's twin: `frontier --role arbiter`, behind
   # state/flags/arbiter-live, name ar-<tenant>, its own cooldown record and shadow file.
   $t8Issue = '{"number":620,"title":"T","url":"https://github.com/owner/repo/issues/620","body":"Body of the ticket\n\n## Premises\n\na.js: x @abcdef1","createdAt":"2026-09-02T00:00:00.000Z","labels":["triage-proposed"],"assignees":[],"comments":[{"id":"p620","url":"https://x/p620","author":"fleet-bot","body":"' + ($t5bProposal -replace "`n", '\n') + '","createdAt":"2026-09-10T00:00:00.000Z"}]}'
   Write-Utf8 $triageFixture ('[' + $t8Issue + ']')
-  Write-Utf8 "$testRoot\state\triage\test.jsonl" ('{"schemaVersion":1,"kind":"proposed","tenant":"test","at":"2026-09-10T00:00:00.000Z","actor":"principal","issue":620,"bodyHash":"' + $t5bHash + '","commentUrl":"https://x/p620","model":"fable"}' + "`n")
+  Write-Utf8 "$testRoot\state\triage\test.jsonl" ('{"schemaVersion":1,"kind":"proposed","tenant":"test","at":"2026-09-10T00:00:00.000Z","actor":"arbiter","issue":620,"bodyHash":"' + $t5bHash + '","commentUrl":"https://x/p620","model":"fable"}' + "`n")
   Remove-Item "$testRoot\state\watchdog\triage-wake-arbiter.json" -ErrorAction SilentlyContinue
   Remove-Item "$testRoot\state\watchdog\triage-frontier-arbiter.json" -ErrorAction SilentlyContinue
   function Get-ArbiterRotateCalls { @(Get-RotateCalls | Where-Object { $_ -like 'ar-test|*' }) }
-  $arbiterRows = $principalRows.TrimEnd(']') + ',{"id":"job-ar","name":"ar-test","state":"working","status":"idle","pid":15,"startedAt":' + $leadStart + '}]'
-  Set-AgentsRows $arbiterRows
+  Set-AgentsRows $seatRows
   Set-Heartbeat 'ar-test' 5
 
   # T8a: flag absent -> shadow: the frontier is recorded, nothing is rotated.
+  $rotT8a = @(Get-ArbiterRotateCalls).Count
   $t8a = Run-Watchdog
   $aw8a = @($t8a.arbiterWakes | Where-Object { $_.tenant -eq 'test' })[0]
   Assert-True ($null -ne $aw8a -and $aw8a.decision -eq 'shadow') "without arbiter-live the arbiter wake must be shadow (got $($aw8a | ConvertTo-Json -Compress -Depth 5))"
   Assert-True ((@($aw8a.evidence) -join ' ') -match 'verdict #620') 'the shadow record must name the proposal awaiting a verdict'
   $shadow8 = Get-Content "$testRoot\state\watchdog\triage-frontier-arbiter.json" -Raw | ConvertFrom-Json
   Assert-True ($shadow8.live -eq $false -and @(@($shadow8.tenants)[0].eligible)[0].number -eq 620) 'the arbiter shadow file must carry the frontier'
-  Assert-True (@(Get-ArbiterRotateCalls).Count -eq 0) 'shadow must not rotate the arbiter'
+  Assert-True (@(Get-ArbiterRotateCalls).Count -eq $rotT8a) 'shadow must not rotate the arbiter'
 
   # T8b: flag present, ar-test idle -> one wake through rotate.ps1 -Wake, one triage-wake alert, its own state file.
   Write-Utf8 "$testRoot\state\flags\arbiter-live" 'x'
   $alertsBefore8 = @(Get-AlertLines).Count
   $t8b = Run-Watchdog
   $aw8b = @($t8b.arbiterWakes | Where-Object { $_.tenant -eq 'test' })[0]
-  Assert-True ($aw8b.decision -eq 'woken') "an idle arbiter with a frontier must be woken (got $($aw8b.decision): $($aw8b.reason); error=$($aw8b.frontierError))"
+  Assert-True ($aw8b.decision -eq 'woken') "an idle arbiter with a frontier must be woken (got $($aw8b.decision): $($aw8b.reason); error=$($aw8b.frontierError); triage=$((@($t8b.triageWakes | Where-Object { $_.tenant -eq 'test' })[0]) | ConvertTo-Json -Compress -Depth 4))"
   Assert-True (@(Get-ArbiterRotateCalls) -contains 'ar-test|verdict #620') 'the arbiter wake must go through rotate.ps1 -Wake with the evidence'
   Assert-True (@(Get-AlertLines).Count -eq $alertsBefore8 + 1) 'every executed arbiter wake must write one alert audit line'
   Assert-True (Test-Path "$testRoot\state\watchdog\triage-wake-arbiter.json") 'the arbiter wake state must be recorded'
-  Assert-True (-not (@(Get-RotateCalls) -contains 'pe-test|verdict #620')) 'the principal is not woken for a verdict'
+  Assert-True (-not (@(Get-RotateCalls) -contains 'pe-test|verdict #620')) 'no retired pe- seat is woken for a verdict'
 
   # T8c: the same evidence inside the cooldown -> no second wake.
   $t8c = Run-Watchdog
@@ -1847,31 +1920,31 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   Assert-True (@($t8e.arbiterWakes).Count -eq 0) 'triage-wake-off must disable the arbiter wake'
   Remove-Item "$testRoot\state\flags\triage-wake-off"
   Remove-Item "$testRoot\state\flags\arbiter-live"
-  Set-AgentsRows $principalRows
+  Set-AgentsRows $seatRows
   Remove-Item Env:FLEET_TRIAGE_ISSUES_FIXTURE
 
   # ===== fleet #454: a blind tick and a stopped tick lose nothing =====
   # Three ticks in order. A reads no sessions (the daemon read fails). C stops on its second Wake: the rotate.ps1 mock ends
   # the watchdog process, so C runs as its own process. D is a good tick. A delivered Page must not be sent or filed again,
   # the lead woken in C must not be woken again, and the triage watermark is the delivered line's time.
-  Write-Utf8 "$testRoot\state\flags\principal-live" 'x'
+  Write-Utf8 "$testRoot\state\flags\arbiter-live" 'x'
   Write-Utf8 "$testRoot\state\flags\sentinel-off" 'wake test'
   Remove-Item Env:FLEET_GITHUB_ISSUES_FIXTURE -ErrorAction SilentlyContinue
   $env:FLEET_TRIAGE_ISSUES_FIXTURE = "$testRoot\triage-fixture.json"
   Write-Utf8 "$testRoot\triage-fixture.json" '[{"number":601,"title":"Unrouted","url":"https://github.com/owner/repo/issues/601","body":"Something is off.","createdAt":"2026-09-02T00:00:00.000Z","labels":[],"assignees":[],"comments":[]}]'
-  Write-Utf8 "$testRoot\roster.json" '{"cap":6,"sessions":[{"name":"dispatcher","role":"dispatcher","parent":"cory"},{"name":"sentinel","role":"sentinel","parent":"dispatcher"},{"name":"pl-test","role":"project-lead","parent":"dispatcher","tenant":"test"},{"name":"pe-test","role":"principal","parent":"dispatcher","tenant":"test"}]}'
+  Write-Utf8 "$testRoot\roster.json" '{"cap":6,"sessions":[{"name":"dispatcher","role":"dispatcher","parent":"cory"},{"name":"sentinel","role":"sentinel","parent":"dispatcher"},{"name":"pl-test","role":"project-lead","parent":"dispatcher","tenant":"test"},{"name":"ar-test","role":"arbiter","parent":"dispatcher","tenant":"test"}]}'
   # A second tenant with its own lead, so the tick makes two frontier Wakes before the triage Wake: the stop lands inside the frontier loop.
   (Get-Content "$testRoot\tenants\test.json" -Raw).Replace('"name":"test"', '"name":"test2"') | Set-Content "$testRoot\tenants\test2.json" -Encoding UTF8
   $leadAt454 = (Get-Date).ToUniversalTime().AddHours(-2).ToString('o')
   Write-Utf8 "$testRoot\state\roster.json" ('{"sessions":[{"name":"pl-test","role":"project-lead","tenant":"test","status":"active","launchedAt":"' + $leadAt454 + '"},{"name":"pl-test2","role":"project-lead","tenant":"test2","status":"active","launchedAt":"' + $leadAt454 + '"}]}')
   $start454 = Get-EpochMs (Get-Date).AddHours(-2)
-  $rows454 = '[' + $dispRow + ',{"id":"job-p","name":"pl-test","state":"working","status":"idle","pid":13,"startedAt":' + $start454 + '},{"id":"job-p2","name":"pl-test2","state":"working","status":"idle","pid":16,"startedAt":' + $start454 + '},{"id":"job-pe","name":"pe-test","state":"working","status":"idle","pid":14,"startedAt":' + $start454 + '},{"id":"job-ic-970","name":"ic-970","state":"working","status":"idle","pid":15,"startedAt":' + $start454 + '}]'
+  $rows454 = '[' + $dispRow + ',{"id":"job-p","name":"pl-test","state":"working","status":"idle","pid":13,"startedAt":' + $start454 + '},{"id":"job-p2","name":"pl-test2","state":"working","status":"idle","pid":16,"startedAt":' + $start454 + '},{"id":"job-ar","name":"ar-test","state":"working","status":"idle","pid":14,"startedAt":' + $start454 + '},{"id":"job-ic-970","name":"ic-970","state":"working","status":"idle","pid":15,"startedAt":' + $start454 + '}]'
   Set-AgentsRows $rows454
   [IO.Directory]::CreateDirectory("$testRoot\profile\.claude\jobs\job-p") | Out-Null
   Write-Utf8 "$testRoot\profile\.claude\jobs\job-p\state.json" '{"waitingFor":""}'
   [IO.Directory]::CreateDirectory("$testRoot\profile\.claude\jobs\job-ic-970") | Out-Null
   Write-Utf8 "$testRoot\profile\.claude\jobs\job-ic-970\state.json" ('{"needs":"approve Read: a file","updatedAt":"' + (Get-Date).ToUniversalTime().AddMinutes(-10).ToString('o') + '"}')
-  foreach ($n in 'dispatcher','pl-test','pl-test2','pe-test','ic-970') { Set-Heartbeat $n 5 }
+  foreach ($n in 'dispatcher','pl-test','pl-test2','ar-test','ic-970') { Set-Heartbeat $n 5 }
   $deliveredAt454 = (Get-Date).ToUniversalTime().AddMinutes(-30).ToString('o')
   # fleet #454 (review 1, 3): the delivered entries of the families only the sentinel-check child decides (escalation, launch-retry,
   # human-wait) and double-actor, next to the Watchdog's own permission-wait entry. None of them has a condition in the child-only tick.
@@ -1904,7 +1977,7 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   $notifiedA454 = (Get-Content "$testRoot\state\watchdog\notified.json" -Raw) | ConvertFrom-Json
   Assert-True ($null -ne $notifiedA454.PSObject.Properties['ic-990:job-ic-990'] -and @($notifiedA454.PSObject.Properties).Count -eq 1) 'a tick whose sentinel-check child cannot read the sessions must leave notified.json as it was'
 
-  # C: the tick stops on its second Wake (the lead from its outbox line, then the principal). The lead's Wake must be on disk first.
+  # C: the tick stops on its second Wake (the lead from its outbox line, then the arbiter). The lead's Wake must be on disk first.
   Remove-Item "$testRoot\rotate-calls.txt" -ErrorAction SilentlyContinue
   $env:MOCK_ROTATE_EXIT_AT = '2'
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$testRoot\bin\watchdog.ps1" -NoToast | Out-Null
@@ -1915,7 +1988,7 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   Assert-True ($codeC454 -eq 3 -and $callsC454.Count -eq 2 -and (($leadsC454 | Sort-Object) -join ',') -eq 'pl-test,pl-test2') "the tick must stop on its second frontier Wake, after the first (exit $codeC454; calls: $($callsC454 -join ' / '))"
   Assert-True (Test-Path "$testRoot\state\watchdog\frontier-wake.json") 'the first Wake must be recorded before the tick stops'
 
-  # D: a good tick. The lead is not woken again, the principal is woken, the delivered Page is neither sent nor filed again.
+  # D: a good tick. The lead is not woken again, the arbiter is woken, the delivered Page is neither sent nor filed again.
   # The launch-retry carried through A (ic-980) comes back as a storm on this good tick: its condition is present, so it is not new.
   Set-AgentsRows ($rows454.TrimEnd(']') + ',{"id":"job-ic-980-1","name":"ic-980","state":"failed","pid":null,"startedAt":' + (Get-EpochMs (Get-Date).AddHours(-2)) + '},{"id":"job-ic-980-2","name":"ic-980","state":"failed","pid":null,"startedAt":' + (Get-EpochMs (Get-Date).AddHours(-2).AddMinutes(5)) + '}]')
   $pages980Before = @(Get-Content "$testRoot\state\pages\pages.jsonl" -ErrorAction SilentlyContinue | Where-Object { $_ -match '"key":"launch-retry:ic-980"' }).Count
@@ -1928,14 +2001,14 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   $callsD454 = @(@(Get-RotateCalls) | Select-Object -Skip $callsBeforeD454)
   Assert-True (@($callsD454 | Where-Object { $_ -like "$($leadsC454[0])|*" }).Count -eq 0) 'the lead whose Wake landed before the stop must not be woken again'
   Assert-True (@($callsD454 | Where-Object { $_ -like "$($leadsC454[1])|*" }).Count -eq 1) 'the lead whose Wake did not land must be woken'
-  Assert-True (@($callsD454 | Where-Object { $_ -like 'pe-test|*' }).Count -eq 1) 'the principal whose Wake did not land must be woken'
+  Assert-True (@($callsD454 | Where-Object { $_ -like 'ar-test|*' }).Count -eq 1) 'the arbiter whose Wake did not land must be woken'
   $twm454 = (Get-Content "$testRoot\state\watchdog\triage-wake.json" -Raw | ConvertFrom-Json).tenants.test.outboxConsumedThrough
   Assert-True ([DateTimeOffset]::Parse("$twm454").UtcTicks -eq [DateTimeOffset]::Parse("$(($resLine454 | ConvertFrom-Json).at)").UtcTicks) "the triage watermark must be the delivered line's time (got $twm454)"
   Assert-True (@(Get-PagedKeys $rD454.newlyPaged) -notcontains 'permission-wait:ic-970:job-ic-970') 'a delivered Page must not be sent again after a blind tick'
   Assert-True (@(Get-Content "$testRoot\state\pages\pages.jsonl" | Where-Object { $_ -match 'permission-wait:ic-970' }).Count -eq $pagesBeforeD454) 'no second Page line for the delivered condition'
   Assert-True ((& $escForIc970) -eq $escBefore454) 'the escalation for the delivered condition must not be filed twice'
 
-  Remove-Item "$testRoot\state\watch\wake-outbox.jsonl", "$testRoot\state\flags\principal-live", "$testRoot\state\watchdog\paged.json", "$testRoot\state\watchdog\frontier-wake.json", "$testRoot\state\watchdog\triage-wake.json" -ErrorAction SilentlyContinue
+  Remove-Item "$testRoot\state\watch\wake-outbox.jsonl", "$testRoot\state\flags\arbiter-live", "$testRoot\state\watchdog\paged.json", "$testRoot\state\watchdog\frontier-wake.json", "$testRoot\state\watchdog\triage-wake.json" -ErrorAction SilentlyContinue
   Remove-Item -Recurse -Force "$testRoot\profile\.claude\jobs\job-ic-970", "$testRoot\state\heartbeats\ic-970.json", "$testRoot\tenants\test2.json", "$testRoot\state\heartbeats\pl-test2.json" -ErrorAction SilentlyContinue
   Remove-Item Env:FLEET_TRIAGE_ISSUES_FIXTURE -ErrorAction SilentlyContinue
   if ($null -ne $savedNotified454) { Write-Utf8 "$testRoot\state\watchdog\notified.json" $savedNotified454 } else { Remove-Item "$testRoot\state\watchdog\notified.json" -ErrorAction SilentlyContinue }

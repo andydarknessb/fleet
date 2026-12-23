@@ -589,3 +589,37 @@ test('#299: per-tenant in-flight and merged-in-24h counts ride the page but neve
   assert.equal(summary.count, 1);
   assert.match(summary.body, /^endzone: 1 in flight, 1 merged in the last 24 h$/m);
 });
+
+// fleet #471 (QA ruling 7): while the Arbiter is suspended for a tenant it posts no verdict, so every open proposal with no
+// outcome waits for the owner's Approved. The live triage line lists only escalated proposals, so the summary names these.
+test('QA ruling 7: while the Arbiter is suspended for a tenant, its open proposals with no outcome are listed oldest first as waiting for the owner\'s Approved', () => {
+  const root = rootDir();
+  fs.mkdirSync(path.join(root, 'state', 'triage'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'state', 'flags'), { recursive: true });
+  const proposed = (issue, at) => JSON.stringify({ schemaVersion: 1, kind: 'proposed', tenant: 'endzone', issue, at, bodyHash: 'h', commentUrl: 'u' });
+  fs.writeFileSync(path.join(root, 'state', 'triage', 'endzone.jsonl'), `${[proposed(3467, hoursAgo(5)), proposed(3464, hoursAgo(9)), proposed(3470, minutesAgo(40))].join('\n')}\n`);
+  fs.writeFileSync(path.join(root, 'state', 'flags', 'arbiter-live'), 'on');
+  fs.writeFileSync(path.join(root, 'state', 'flags', 'arbiter-suspended-endzone'), '');
+  assert.match(buildSummary({ root, now: NOW }).body, /^The Arbiter is suspended for endzone: it posts no verdict, so these 3 open proposal\(s\) wait for the owner's Approved, oldest first: #3464 \(since 9h\), #3467 \(since 5h\), #3470 \(since 40m\)$/m);
+});
+
+test('QA ruling 7: suspended with no open proposal waiting, the line is omitted, as the other proposal lines are when empty', () => {
+  const root = rootDir();
+  fs.mkdirSync(path.join(root, 'state', 'triage'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'state', 'flags'), { recursive: true });
+  // Issue 12 is escalated (its outcome is recorded): it is listed as awaiting Cory's ruling, not as waiting for an Approval.
+  fs.writeFileSync(path.join(root, 'state', 'triage', 'endzone.jsonl'), `${[JSON.stringify({ schemaVersion: 1, kind: 'proposed', tenant: 'endzone', issue: 12, at: hoursAgo(3), bodyHash: 'h', commentUrl: 'u' }), JSON.stringify({ schemaVersion: 1, kind: 'escalated', tenant: 'endzone', issue: 12, at: hoursAgo(2), reason: 'money', question: 'which?', bodyHash: 'h', commentUrl: 'u' })].join('\n')}\n`);
+  fs.writeFileSync(path.join(root, 'state', 'flags', 'arbiter-live'), 'on');
+  fs.writeFileSync(path.join(root, 'state', 'flags', 'arbiter-suspended-endzone'), '');
+  const body = buildSummary({ root, now: NOW }).body;
+  assert.doesNotMatch(body, /wait for the owner's Approved/, 'no line when none waits');
+  assert.match(body, /^Proposals awaiting your ruling, endzone: #12 \(since 3h\)$/m, 'the escalated proposal is still listed for Cory');
+});
+
+test('QA ruling 7: with the Arbiter not suspended, the summary is unchanged byte for byte', () => {
+  const root = rootDir();
+  fs.mkdirSync(path.join(root, 'state', 'triage'), { recursive: true });
+  const proposed = (issue, at) => JSON.stringify({ schemaVersion: 1, kind: 'proposed', tenant: 'endzone', issue, at, bodyHash: 'h', commentUrl: 'u' });
+  fs.writeFileSync(path.join(root, 'state', 'triage', 'endzone.jsonl'), `${[proposed(15, minutesAgo(20)), proposed(12, hoursAgo(3))].join('\n')}\n`);
+  assert.equal(buildSummary({ root, now: NOW }).body, 'Proposals awaiting Approval, endzone: #12 (since 3h), #15 (since 20m)');
+});

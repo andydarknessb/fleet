@@ -132,7 +132,7 @@ try {
   # #113: a deploy refusal is normal priority (ADR 0013), whatever defaultPriority says.
   # fleet #149: busy-stale (a stale busy session no heal path can act on) is normal too.
   # ticket 453: planner-failed (the frontier planner could not answer for a tenant) is normal: a Page, never a heal.
-  # ticket 453: triage-frontier-unreadable (the Principal's or Arbiter's triage frontier failed where its wake would act) is normal too.
+  # ticket 453: triage-frontier-unreadable (the triage frontier, or the Arbiter's, failed where its wake would act) is normal too.
   # fleet #136: watcher-stale is high: a dead PR watcher stalls every unit silently.
   # fleet #359: wake-failed (a wake whose rotate.ps1 outcome is failed: no live-roster entry, a replacement launch that failed) is high: a stopped control-plane session stalls its tenant.
   # fleet #274: sync-unattested (a release tip that only lacks the fleet-review status; normal, and held
@@ -1367,20 +1367,22 @@ try {
     }
   }  if ($stallsEvaluated) { try { Write-Json $wakeStatePath $wakeState } catch {} }
 
-  # --- triage wake (ADR 0011, fleet #38). The Principal's frontier (bin/triage.js) is
+  # --- fleet #471, one-pass triage: the Arbiter is the triage seat, so this block wakes ar-<tenant> and is gated on arbiter-live.
+  # --- triage wake (ADR 0011, fleet #38). The triage frontier (bin/triage.js) is
   # --- computed every tick and written to state/watchdog/triage-frontier.json: that file
   # --- is the shadow record Cory reads before setting the flag. Only while
-  # --- state/flags/principal-live stands, in live mode, is an idle pe-<tenant> rotated for
+  # --- state/flags/arbiter-live stands, in live mode, is an idle ar-<tenant> rotated for
   # --- a non-empty frontier, under the lead wake's guards: one per tenant per tick, the
   # --- same cooldown on identical evidence (state/watchdog/triage-wake.json), PAUSE, the
   # --- boundary inside rotate.ps1, and state/flags/triage-wake-off as the rollback. A
-  # --- missing principal under the live flag is launchNeeded's job, not this block's. An
+  # --- missing arbiter under the live flag is launchNeeded's job, not this block's. An
   # --- unreadable frontier wakes nothing (fail closed) and says so in the shadow file.
   $triageWakes = @()
+  $triageWoken = @()   # fleet #471: the ar- names this block rotated this tick, whatever the outcome; the arbiter wake stands down for them
   $triageOff = Test-Path "$FleetHome\state\flags\triage-wake-off"
   if (-not $Verify -and -not $triageOff) {
-    $principalLive = Test-PrincipalLive
-    $triageShadow = [ordered]@{ at = (Now-Iso); live = [bool]$principalLive; mode = $mode; tenants = @() }
+    $arbiterLive = Test-ArbiterLive
+    $triageShadow = [ordered]@{ at = (Now-Iso); live = [bool]$arbiterLive; mode = $mode; tenants = @() }
     $triageNode = $null; try { $triageNode = Get-NodeExe } catch {}
     $triageStatePath = "$FleetHome\state\watchdog\triage-wake.json"
     $triageState = $null; try { $triageState = Read-Json $triageStatePath } catch {}
@@ -1390,25 +1392,25 @@ try {
       $tenant = $null; try { $tenant = Read-Json $tenantFile.FullName } catch {}
       if (-not $tenant) { continue }
       $tenantName = "$($tenant.name)"; if (-not $tenantName) { $tenantName = $tenantFile.BaseName }
-      $principalName = "pe-$tenantName"
-      $twake = [ordered]@{ tenant = $tenantName; principal = $principalName; evidence = @(); decision = 'none'; reason = ''; outcome = $null; alert = $null; frontierError = $null; counts = $null; finalize = $null }
+      $seatName = "ar-$tenantName"
+      $twake = [ordered]@{ tenant = $tenantName; principal = $seatName; evidence = @(); decision = 'none'; reason = ''; outcome = $null; alert = $null; frontierError = $null; counts = $null; finalize = $null }
       # #207 (spec #193): an exact `Approved` is finalized by script BEFORE the frontier is read, so
-      # the Principal is never woken for it: the Ruling comment, the ready label, the marker gone, the
-      # ledger. It writes to GitHub, so it runs only where a wake would (principal-live, live mode,
+      # the seat is never woken for it: the Ruling comment, the ready label, the marker gone, the
+      # ledger. It writes to GitHub, so it runs only where a wake would (arbiter-live, live mode,
       # no PAUSE) and inside this block's triage-wake-off rollback. A failed or timed-out finalize
       # is recorded and changes nothing else. A finalize that failed BEFORE its claim leaves the
-      # approval on the frontier, so the Principal is woken for it as before. One that failed AFTER
+      # approval on the frontier, so the seat is woken for it as before. One that failed AFTER
       # its claim is off the frontier for 30 minutes (the next tick finishes it; finalize is
-      # idempotent) and returns to the Principal as an expiry item if it is still unfinished.
+      # idempotent) and returns to the seat as an expiry item if it is still unfinished.
       # #233: finalize and the frontier are ONE node process and ONE read of the tenant's open
       # issues (triage.js tick): the finalize runs over the read, its GitHub writes are applied to
       # it, and the frontier is computed over the result, so it still sees the marker gone and the
-      # ready label on. Where the finalize does not run (no principal-live, not live mode, PAUSE) the
+      # ready label on. Where the finalize does not run (no arbiter-live, not live mode, PAUSE) the
       # plain frontier runs as before. A finalize that throws inside the tick is reported under
       # finalize.error and the frontier still comes back; a tick process that fails outright (start,
       # timeout, exit, no JSON) leaves no frontier, so it is recorded as a finalize failure and
       # a frontier failure; the plain frontier then runs once as a fallback (see below).
-      $finalizeRuns = [bool]($triageNode -and $principalLive -and $mode -eq 'live' -and -not $paused)
+      $finalizeRuns = [bool]($triageNode -and $arbiterLive -and $mode -eq 'live' -and -not $paused)
       $frontier = $null
       if (-not $triageNode) { $twake.frontierError = 'node not found (FLEET_NODE_PATH or PATH)' }
       else {
@@ -1417,7 +1419,7 @@ try {
         # tick. Bounded the same way the assignment.js planner call is (shared
         # Invoke-BoundedExe). The PAUSE check stays after it on purpose: this
         # frontier feeds state/watchdog/triage-frontier.json, the shadow record Cory
-        # reads every tick (paused or not) to decide when to flip principal-live: it
+        # reads every tick (paused or not) to decide when to flip arbiter-live: it
         # must stay fresh regardless of PAUSE. Bounding is what actually fixes the
         # stall; reordering would just stop refreshing the shadow file while paused.
         $runTriage = {
@@ -1471,29 +1473,29 @@ try {
         foreach ($item in @($frontier.eligible)) { $twake.evidence += "$($item.kind) #$($item.number)" }
         $triageShadow.tenants += [pscustomobject]@{ tenant = $tenantName; counts = $frontier.counts; proposeNow = @($frontier.proposeNow); consumedThrough = $frontier.consumedThrough; eligible = @($frontier.eligible | ForEach-Object { [pscustomobject]@{ kind = "$($_.kind)"; number = $_.number; reason = "$($_.reason)" } }); skipped = @($frontier.skipped); premises = $frontier.premises }
       } else { $triageShadow.tenants += [pscustomobject]@{ tenant = $tenantName; error = $twake.frontierError } }
-      # #204: a record the Principal escalated that has since left escalated or hold wakes the Principal, not the lead.
-      $pResolved = New-Object System.Collections.ArrayList
-      $pLaunchedAt = $null
-      $pRosterRow = $null; if ($liveRoster) { $pRosterRow = @($liveRoster.sessions | Where-Object { "$($_.name)" -eq $principalName -and $_.status -eq 'active' -and $_.launchedAt } | Sort-Object { ConvertTo-UtcDateTime $_.launchedAt } -Descending)[0] }
-      if ($pRosterRow) { $pLaunchedAt = ConvertTo-UtcDateTime $pRosterRow.launchedAt }
-      $pConsumed = $null; if ($triageState.tenants.PSObject.Properties[$tenantName] -and $triageState.tenants.$tenantName.PSObject.Properties['outboxConsumedThrough']) { $pConsumed = ConvertTo-UtcDateTime $triageState.tenants.$tenantName.outboxConsumedThrough }
-      $pLines = New-Object System.Collections.ArrayList   # fleet #454: the delivered lines, so the watermark is their time
-      $null = Get-UnconsumedWakes -TenantName $tenantName -Since $pLaunchedAt -ConsumedThrough $pConsumed -SelfActor $principalName -Recipient principal -Details $pResolved -Lines $pLines
-      foreach ($r in $pResolved) { $twake.evidence += "resolved $r" }
-      if (-not $principalLive) { $twake.decision = 'shadow'; $twake.reason = 'state/flags/principal-live absent: frontier recorded, nothing launched'; $triageWakes += [pscustomobject]$twake; continue }
+      # #204: a resolution the seat is the recipient of wakes the seat, not the lead (-Recipient principal: its pe- raiser branch, inert now that no Principal runs).
+      $seatResolved = New-Object System.Collections.ArrayList
+      $seatLaunchedAt = $null
+      $seatRosterRow = $null; if ($liveRoster) { $seatRosterRow = @($liveRoster.sessions | Where-Object { "$($_.name)" -eq $seatName -and $_.status -eq 'active' -and $_.launchedAt } | Sort-Object { ConvertTo-UtcDateTime $_.launchedAt } -Descending)[0] }
+      if ($seatRosterRow) { $seatLaunchedAt = ConvertTo-UtcDateTime $seatRosterRow.launchedAt }
+      $seatConsumed = $null; if ($triageState.tenants.PSObject.Properties[$tenantName] -and $triageState.tenants.$tenantName.PSObject.Properties['outboxConsumedThrough']) { $seatConsumed = ConvertTo-UtcDateTime $triageState.tenants.$tenantName.outboxConsumedThrough }
+      $seatLines = New-Object System.Collections.ArrayList   # fleet #454: the delivered lines, so the watermark is their time
+      $null = Get-UnconsumedWakes -TenantName $tenantName -Since $seatLaunchedAt -ConsumedThrough $seatConsumed -SelfActor $seatName -Recipient principal -Details $seatResolved -Lines $seatLines
+      foreach ($r in $seatResolved) { $twake.evidence += "resolved $r" }
+      if (-not $arbiterLive) { $twake.decision = 'shadow'; $twake.reason = 'state/flags/arbiter-live absent: frontier recorded, nothing launched'; $triageWakes += [pscustomobject]$twake; continue }
       if ($mode -ne 'live') { $twake.reason = "supervision mode is $mode, not live"; $triageWakes += [pscustomobject]$twake; continue }
       if ($paused) { $twake.reason = 'PAUSE set'; $triageWakes += [pscustomobject]$twake; continue }
       # ticket 453 (#450 ruling): this tick's read is the state, since the frontier is read every tick. Raised only where the wake would have acted, so shadow and paused ticks page nothing.
-      if ($twake.frontierError) { $twake.reason = 'frontier unreadable; waking nothing (fail closed)'; $wakeConditions += [pscustomobject]@{ key = "triage-frontier-unreadable:principal:$tenantName"; kind = 'triage-frontier-unreadable'; detail = "the Principal's triage frontier for $tenantName is unreadable ($(Get-OneLine "$($twake.frontierError)" 200)); its triage wakes nothing for that Tenant until the frontier reads again"; url = $null }; $triageWakes += [pscustomobject]$twake; continue }
+      if ($twake.frontierError) { $twake.reason = 'frontier unreadable; waking nothing (fail closed)'; $wakeConditions += [pscustomobject]@{ key = "triage-frontier-unreadable:principal:$tenantName"; kind = 'triage-frontier-unreadable'; detail = "the triage frontier for $tenantName is unreadable ($(Get-OneLine "$($twake.frontierError)" 200)); the triage wake (the Arbiter's seat) wakes nothing for that Tenant until the frontier reads again"; url = $null }; $triageWakes += [pscustomobject]$twake; continue }
       if ($twake.evidence.Count -eq 0) { $twake.reason = 'nothing to wake for'; $triageWakes += [pscustomobject]$twake; continue }
-      $principalTarget = Get-WakeTarget $daemon $principalName $busyQuietMinutes $now; $principalRow = if ($principalTarget) { $principalTarget.row }
-      if (-not $principalRow) { $twake.reason = 'no running principal session (launchNeeded covers a missing one)'; $triageWakes += [pscustomobject]$twake; continue }
-      $principalStanding = $principalTarget.standing   # fleet #149, as the lead wake above
-      if (@('idle', 'background', 'reaped') -notcontains $principalStanding.standing) {
-        $twake.reason = "principal is $($principalRow.status), not idle"; if ("$($principalRow.status)" -eq 'busy') { $twake.reason += " ($($principalStanding.reason))" }
+      $seatTarget = Get-WakeTarget $daemon $seatName $busyQuietMinutes $now; $seatRow = if ($seatTarget) { $seatTarget.row }
+      if (-not $seatRow) { $twake.reason = 'no running arbiter session (launchNeeded covers a missing one)'; $triageWakes += [pscustomobject]$twake; continue }
+      $seatStanding = $seatTarget.standing   # fleet #149, as the lead wake above
+      if (@('idle', 'background', 'reaped') -notcontains $seatStanding.standing) {
+        $twake.reason = "arbiter is $($seatRow.status), not idle"; if ("$($seatRow.status)" -eq 'busy') { $twake.reason += " ($($seatStanding.reason))" }
         $triageWakes += [pscustomobject]$twake; continue
       }
-      if (@('background', 'reaped') -contains $principalStanding.standing) { $twake.boundary = $principalStanding.reason }
+      if (@('background', 'reaped') -contains $seatStanding.standing) { $twake.boundary = $seatStanding.reason }
       $tdigest = ($twake.evidence -join '; ')
       $tState = $null; if ($triageState.tenants.PSObject.Properties[$tenantName]) { $tState = $triageState.tenants.$tenantName }
       if ($tState -and "$($tState.digest)" -eq $tdigest -and $tState.lastAt) {
@@ -1502,24 +1504,25 @@ try {
       }
       $twake.decision = 'wake'
       $tRotateRaw = ''; $tRotateOut = $null
-      try { $tRotateRaw = & "$PSScriptRoot\rotate.ps1" -Name $principalName -Wake $tdigest 2>&1 | Out-String; $tRotateOut = ConvertFrom-LastJsonLine $tRotateRaw } catch { $twake.reason = "rotate.ps1 threw: $(Get-OneLine $_.Exception.Message 200)" }
+      try { $tRotateRaw = & "$PSScriptRoot\rotate.ps1" -Name $seatName -Wake $tdigest 2>&1 | Out-String; $tRotateOut = ConvertFrom-LastJsonLine $tRotateRaw } catch { $twake.reason = "rotate.ps1 threw: $(Get-OneLine $_.Exception.Message 200)" }
+      $triageWoken += $seatName   # fleet #471: the rotate call is made, whatever its outcome
       $tRotated = $false
-      if ($tRotateOut -and $tRotateOut.PSObject.Properties['rotated']) { $tRotated = (@($tRotateOut.rotated) -contains $principalName) }
-      $twake.outcome = if ($tRotateOut -and $tRotateOut.PSObject.Properties['outcomes']) { @($tRotateOut.outcomes | Where-Object { $_.name -eq $principalName } | Select-Object -First 1) | Select-Object -First 1 } else { Get-OneLine $tRotateRaw 200 }
+      if ($tRotateOut -and $tRotateOut.PSObject.Properties['rotated']) { $tRotated = (@($tRotateOut.rotated) -contains $seatName) }
+      $twake.outcome = if ($tRotateOut -and $tRotateOut.PSObject.Properties['outcomes']) { @($tRotateOut.outcomes | Where-Object { $_.name -eq $seatName } | Select-Object -First 1) | Select-Object -First 1 } else { Get-OneLine $tRotateRaw 200 }
       if ($tRotated) {
         $twake.decision = 'woken'
         # fleet #454: the watermark is the newest delivered line's time (a line written after this tick's read is not skipped, a delivered one is not sent twice);
         # with no line delivered the prior watermark stands.
         $tWm = $null; if ($triageState.tenants.PSObject.Properties[$tenantName] -and $triageState.tenants.$tenantName.PSObject.Properties['outboxConsumedThrough']) { $tWm = $triageState.tenants.$tenantName.outboxConsumedThrough }
-        if ($pLines.Count -gt 0) { $tWm = (@($pLines | ForEach-Object { $_.at } | Sort-Object -Descending)[0]).ToString('o') }
+        if ($seatLines.Count -gt 0) { $tWm = (@($seatLines | ForEach-Object { $_.at } | Sort-Object -Descending)[0]).ToString('o') }
         $triageState.tenants | Add-Member -NotePropertyName $tenantName -NotePropertyValue ([pscustomobject]@{ lastAt = (Now-Iso); digest = $tdigest; outboxConsumedThrough = $tWm }) -Force
         try { Write-Json $triageStatePath $triageState } catch {}
-        try { $twake.alert = Write-FleetWakeAudit -Kind 'triage-wake' -Title 'Fleet watchdog: triage wake' -Body "$principalName relaunched for $tdigest" -Detail ([pscustomobject]@{ tenant = $tenantName; principal = $principalName; evidence = $twake.evidence; outcome = $twake.outcome }) } catch { $twake.alert = "alert failed: $(Get-OneLine $_.Exception.Message 120)" }
+        try { $twake.alert = Write-FleetWakeAudit -Kind 'triage-wake' -Title 'Fleet watchdog: triage wake' -Body "$seatName relaunched for $tdigest" -Detail ([pscustomobject]@{ tenant = $tenantName; principal = $seatName; evidence = $twake.evidence; outcome = $twake.outcome }) } catch { $twake.alert = "alert failed: $(Get-OneLine $_.Exception.Message 120)" }
       } else {
-        # fleet #359: a failed outcome means the Principal was not woken, not a boundary wait: it pages wake-failed until it clears.
+        # fleet #359: a failed outcome means the seat was not woken, not a boundary wait: it pages wake-failed until it clears.
         $twake.decision = if ($twake.outcome -and "$($twake.outcome.status)" -eq 'failed') { 'failed' } else { 'deferred' }
         if (-not $twake.reason) { $twake.reason = "rotate.ps1 did not rotate: $(Get-OneLine ($tRotateOut | ConvertTo-Json -Compress -Depth 6) 200)" }
-        if ($twake.decision -eq 'failed') { $wakeConditions += [pscustomobject]@{ key = "wake-failed:$principalName"; kind = 'wake-failed'; detail = "$principalName was not woken ($tdigest): rotate.ps1 failed: $(Get-OneLine "$($twake.outcome.reason)" 200)"; url = $null } }
+        if ($twake.decision -eq 'failed') { $wakeConditions += [pscustomobject]@{ key = "wake-failed:$seatName"; kind = 'wake-failed'; detail = "$seatName was not woken ($tdigest): rotate.ps1 failed: $(Get-OneLine "$($twake.outcome.reason)" 200)"; url = $null } }
       }
       $triageWakes += [pscustomobject]$twake
     }
@@ -1539,7 +1542,7 @@ try {
   # --- The frontier is empty under state/flags/arbiter-suspended-<tenant> (only Cory removes it).
   $arbiterWakes = @()
   if (-not $Verify -and -not $triageOff) {
-    $arbiterLive = Test-Path "$FleetHome\state\flags\arbiter-live"
+    $arbiterLive = Test-ArbiterLive
     $arbiterShadow = [ordered]@{ at = (Now-Iso); live = [bool]$arbiterLive; mode = $mode; tenants = @() }
     $arbiterNode = $null; try { $arbiterNode = Get-NodeExe } catch {}
     $arbiterStatePath = "$FleetHome\state\watchdog\triage-wake-arbiter.json"
@@ -1573,9 +1576,11 @@ try {
       if (-not $arbiterLive) { $awake.decision = 'shadow'; $awake.reason = 'state/flags/arbiter-live absent: frontier recorded, nothing launched'; $arbiterWakes += [pscustomobject]$awake; continue }
       if ($mode -ne 'live') { $awake.reason = "supervision mode is $mode, not live"; $arbiterWakes += [pscustomobject]$awake; continue }
       if ($paused) { $awake.reason = 'PAUSE set'; $arbiterWakes += [pscustomobject]$awake; continue }
-      # ticket 453 (#450 ruling): the same condition as the Principal's, raised only where the Arbiter's wake would have acted.
+      # ticket 453 (#450 ruling): the same condition as the triage wake's (one key per role), raised only where the Arbiter's wake would have acted.
       if ($awake.frontierError) { $awake.reason = 'frontier unreadable; waking nothing (fail closed)'; $wakeConditions += [pscustomobject]@{ key = "triage-frontier-unreadable:arbiter:$tenantName"; kind = 'triage-frontier-unreadable'; detail = "the Arbiter's triage frontier for $tenantName is unreadable ($(Get-OneLine "$($awake.frontierError)" 200)); its triage wakes nothing for that Tenant until the frontier reads again"; url = $null }; $arbiterWakes += [pscustomobject]$awake; continue }
       if ($awake.evidence.Count -eq 0) { $awake.reason = if ($aFrontier -and $aFrontier.suspended) { 'arbiter suspended (state/flags/arbiter-suspended); waking nothing' } else { 'nothing to wake for' }; $arbiterWakes += [pscustomobject]$awake; continue }
+      # fleet #471: one wake per tenant per tick; the triage wake above already rotated this seat, so this one stands down.
+      if ($triageWoken -contains $arbiterName) { $awake.reason = 'woken by the triage wake this tick'; $arbiterWakes += [pscustomobject]$awake; continue }
       $arbiterTarget = Get-WakeTarget $daemon $arbiterName $busyQuietMinutes $now; $arbiterRow = if ($arbiterTarget) { $arbiterTarget.row }
       if (-not $arbiterRow) { $awake.reason = 'no running arbiter session (launchNeeded covers a missing one)'; $arbiterWakes += [pscustomobject]$awake; continue }
       $arbiterStanding = $arbiterTarget.standing   # fleet #149, as the wakes above
@@ -1885,7 +1890,7 @@ try {
   # fleet #453 (review 2): the triage frontier is read only where the wake would act. A tick that did not read it (PAUSE, or a shadow
   # mode, which a blind daemon read forces) keeps a delivered entry; a switched-off wake (no live flag, triage-wake-off) drops it.
   if (-not $triageOff) {
-    if ((Test-PrincipalLive) -and ($paused -or $mode -ne 'live')) { $blindPrefixes += 'triage-frontier-unreadable:principal:' }
+    if ((Test-ArbiterLive) -and ($paused -or $mode -ne 'live')) { $blindPrefixes += 'triage-frontier-unreadable:principal:' }
     if ((Test-ArbiterLive) -and ($paused -or $mode -ne 'live')) { $blindPrefixes += 'triage-frontier-unreadable:arbiter:' }
   }
   if ($paged -and $blindPrefixes.Count -gt 0) {

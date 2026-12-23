@@ -103,10 +103,10 @@ test('#131: a fixture week produces every row in markdown and JSON', () => {
   const card = writeScorecard({ root, now: NOW, gh: ghStub().gh, collect: () => collectorReport() });
   assert.equal(card.week.label, '2026-09-21..2026-09-27');
   const json = JSON.parse(fs.readFileSync(path.join(root, 'state', 'metrics', 'scorecard-2026-09-21.json'), 'utf8'));
-  assert.deepEqual(json.rows.map((r) => r.key), ['throughput', 'cycleTime', 'issueToMergeTail', 'sentBack', 'reviewGate', 'escapedDefects', 'availability', 'waitingOnCory', 'icIdleShare', 'reviewPickup', 'icCost', 'boundedAuthority', 'arbiterReturnRate', 'usageLimit']);
+  assert.deepEqual(json.rows.map((r) => r.key), ['throughput', 'cycleTime', 'issueToMergeTail', 'sentBack', 'reviewGate', 'escapedDefects', 'availability', 'waitingOnCory', 'icIdleShare', 'reviewPickup', 'icCost', 'boundedAuthority', 'usageLimit']);
   assert.equal(json.rows[json.rows.length - 1].key, 'usageLimit', 'fleet #388 adds the last row');
   const md = fs.readFileSync(path.join(root, 'state', 'metrics', 'scorecard-2026-09-21.md'), 'utf8');
-  for (const area of ['Throughput', 'Cycle time', 'Issue-to-merge tail', 'Sent back at least once', 'Review gate', 'Escaped defects', 'Availability', 'Waiting on Cory', 'IC idle share', 'Review pickup latency', 'IC cost', 'Bounded authority', 'Arbiter return-or-edit rate', 'Weekly-limit points per unit']) {
+  for (const area of ['Throughput', 'Cycle time', 'Issue-to-merge tail', 'Sent back at least once', 'Review gate', 'Escaped defects', 'Availability', 'Waiting on Cory', 'IC idle share', 'Review pickup latency', 'IC cost', 'Bounded authority', 'Weekly-limit points per unit']) {
     assert.match(md, new RegExp(`^\\| ${area.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\|`, 'm'), area);
   }
 });
@@ -134,7 +134,7 @@ test('#131: the review gate counts formal and risk reviews and separates acknowl
 test('#131: the escaped-defects row prints the classified and the unclassified count', () => {
   const card = build();
   const row = card.rows.find((r) => r.key === 'escapedDefects');
-  assert.deepEqual(row.figures, { bugs: 4, escapedFromFleet: [{ issue: 900, pr: 112 }], reviewFollowUps: [], namedNonFleet: [{ issue: 903, pr: 77 }], none: [], unknown: 0, fromProposal: 0, unclassified: 2, merged: 4, rate: 0.25 });
+  assert.deepEqual(row.figures, { bugs: 4, escapedFromFleet: [{ issue: 900, pr: 112 }], reviewFollowUps: [], namedNonFleet: [{ issue: 903, pr: 77 }], none: [], unknown: 0, fromProposal: 0, unclassified: 2, merged: 4, rate: 0.25, ownerFiled: 0, fleetFiled: 0, otherFiled: 1 });
   assert.match(row.result, /1 escaped from a fleet PR/);
   assert.match(row.result, /2 unclassified/);
 });
@@ -175,7 +175,7 @@ test('2026-10-09: a plain fleet-PR bug still escapes beside a review follow-up',
   assert.deepEqual(row.figures.reviewFollowUps, [{ issue: 920, pr: 112 }]);
   assert.equal(row.figures.rate, 0.25, 'only the true escape is over the 4 merged');
   assert.notEqual(row.status, 'good');
-  assert.match(row.result, /1 escaped from a fleet PR \(#922 from PR #112\), 1 review follow-up from a fleet PR \(#920 from PR #112\)/);
+  assert.match(row.result, /1 escaped from a fleet PR \(#922 from PR #112\), 0 filed by the owner, 0 by the fleet, 1 by neither, 1 review follow-up from a fleet PR \(#920 from PR #112\)/);
 });
 
 test('2026-10-09: isReviewFollowUp counts only a fleet review of the bug\'s own escaped-from PR', () => {
@@ -194,6 +194,137 @@ test('2026-10-09: isReviewFollowUp counts only a fleet review of the bug\'s own 
   assert.equal(isReviewFollowUp('informal-001x and formal-12 after PR #5', 5), false);
   assert.equal(isReviewFollowUp('formal review of PR #5', null), false);
   assert.equal(isReviewFollowUp(null, 5), false);
+});
+
+// 2026-12-23 (fleet #469): "review of #N" is a review follow-up too, and the row says who filed its escapes.
+const FILED = '2026-09-24T00:00:00Z';
+const escapeGhStub = (issues, heads = { 112: 'fleet/12-thing', 77: 'feature/by-hand' }) => ({
+  gh: (args) => {
+    if (args[0] === 'issue' && args[1] === 'list') return JSON.stringify(issues);
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: Number(args[2]), headRefName: heads[Number(args[2])] });
+    throw new Error(`unexpected gh ${args.join(' ')}`);
+  },
+});
+const rulingComment = (escaped) => ({ createdAt: '2026-09-25T00:00:00Z', body: `## Ruling\nEscaped from: ${escaped}\nRuling: none needed` });
+const escapeFormBody = (pr) => `### Escaped from PR #\n\n${pr}\n\n### What happened\n\nboom`;
+const withTenantLogins = (root) => fs.writeFileSync(path.join(root, 'tenants', 'endzone.json'), JSON.stringify({ name: 'endzone', github: 'andydarknessb/Endzone-Empire', branchPrefix: 'fleet/', ownerLogin: 'andydarknessb', fleetIdentity: 'andydarknessb-fleet' }));
+const escapedRowOf = (root, stub) => buildScorecard({ root, now: NOW, gh: stub.gh, collect: () => collectorReport() }).rows.find((r) => r.key === 'escapedDefects');
+
+test('2026-12-23: "Follow-up from the formal review of #N" is a review follow-up of PR #N, not an escape', () => {
+  const body = 'Follow-up from the formal review of #3469 (ticket #3421), findings in state/reviews/endzone_issue-3421/formal-001.json.';
+  assert.equal(isReviewFollowUp(body, 3469), true);
+  const row = escapedRowOf(fixtureWeek(), escapeGhStub([{ number: 930, createdAt: FILED, body, comments: [rulingComment('#3469')] }], { 3469: 'fleet/3421-x' }));
+  assert.deepEqual(row.figures.reviewFollowUps, [{ issue: 930, pr: 3469 }]);
+  assert.deepEqual(row.figures.escapedFromFleet, []);
+  assert.equal(row.figures.rate, 0);
+  assert.equal(row.status, 'good');
+  assert.match(row.result, /0 escaped from a fleet PR, 1 review follow-up from a fleet PR \(#930 from PR #3469\)/);
+});
+
+test('2026-12-23: "Found in the formal review of #N" about another PR is still an escape', () => {
+  const body = 'Found in the formal review of #3458 (pre-existing, not from this PR), state/reviews/endzone_issue-3458/formal-001.json.';
+  assert.equal(isReviewFollowUp(body, 3457), false);
+  const row = escapedRowOf(fixtureWeek(), escapeGhStub([{ number: 931, createdAt: FILED, body, comments: [rulingComment('#3457')] }], { 3457: 'fleet/3457-x' }));
+  assert.deepEqual(row.figures.escapedFromFleet, [{ issue: 931, pr: 3457 }]);
+  assert.deepEqual(row.figures.reviewFollowUps, []);
+});
+
+test('2026-12-23: "review of #N" matches only that whole number, and "review of PR #N" still matches', () => {
+  assert.equal(isReviewFollowUp('review of #34690', 3469), false);
+  assert.equal(isReviewFollowUp('review of PR #3469', 3469), true);
+  assert.equal(isReviewFollowUp('review of #3469', 3469), false, 'a PR-less citation needs a filing word before it');
+  assert.equal(isReviewFollowUp('Found in the review of #3469', 3469), true);
+});
+
+// 2026-12-23 (fleet #469 ruling 4): "review of #N" without "PR" counts only with a filing word before it on its line.
+test('2026-12-23: a PR-less review citation is a follow-up only when a filing word precedes it on its line', () => {
+  const followUps = [
+    ['Follow-up from the formal review of #3469 (ticket #3421), findings in state/reviews/endzone_issue-3421/formal-001.json.', 3469],
+    ['Found in the formal review of #63 (state/reviews/statelite_issue-63/formal-001.json), all minor', 63],
+    ['Findings from the formal review of PR #3465 (#3409), all minor or nit:', 3465],
+    ['review of PR #3469', 3469],
+    ['Found in review of #3469', 3469],
+    ['Findings from the formal review of #3469', 3469],
+    ['Follow up from the formal review of #3469', 3469],
+    ['Followup from the risk review of #3469', 3469],
+  ];
+  const escapes = [
+    ['this escaped the formal review of #3469', 3469],
+    ['not caught in review of #3469', 3469],
+    ['the review of #3469 missed it', 3469],
+    ['Escaped from PR #3469. A code review of #3469 found nothing.', 3469],
+    ['review of #34690', 3469],
+    ['Found in the formal review of #3458 (pre-existing, not from this PR)', 3457],
+    ['Follow-up.\nthe review of #3469 missed it', 3469],
+    // A filing word used in another sense is not a filing phrase.
+    ['we found that the review of #3469 missed it', 3469],
+    ['no findings; the review of #3469 was clean', 3469],
+    ['found after the review of #3469', 3469],
+    ['found during review of #3469', 3469],
+    ['a finding was raised after the review of #3469 closed', 3469],
+    ['this was found by users, the review of #3469 missed it', 3469],
+    ['Follow-up needed: the review of #3469 passed this', 3469],
+    ['Escaped from PR #3469. We found the bug in prod; the review of #3469 did not catch it.', 3469],
+    // The phrase and the citation more than 30 characters apart.
+    ['Follow-up from the Opus second read and the formal review of #3469', 3469],
+    // A negated phrase, and a phrase that belongs to an earlier sentence.
+    ['Not found in the formal review of #3469; it escaped.', 3469],
+    ['Never found in the review of #3469', 3469],
+    ['Found in production. The formal review of #3469 passed it.', 3469],
+    ['Found in production; the review of #3469 passed it.', 3469],
+    ['The bug was found after merge; the review of #3469 missed it.', 3469],
+    ['No finding in the review of #3469 covered this.', 3469],
+  ];
+  for (const [body, pr] of followUps) assert.equal(isReviewFollowUp(body, pr), true, body);
+  for (const [body, pr] of escapes) assert.equal(isReviewFollowUp(body, pr), false, body);
+});
+
+test('2026-12-23: the row says how many escapes the owner and the fleet account filed; a review follow-up is not counted', () => {
+  const root = fixtureWeek();
+  withTenantLogins(root);
+  const row = escapedRowOf(root, escapeGhStub([
+    { number: 930, createdAt: FILED, body: escapeFormBody(112), author: { login: 'andydarknessb' } },
+    { number: 931, createdAt: FILED, body: escapeFormBody(112), author: { login: 'andydarknessb-fleet' } },
+    { number: 932, createdAt: FILED, body: 'Follow-up from the formal review of PR #112 (#12), artifact state/reviews/endzone_issue-12/formal-001.json.', comments: [rulingComment('#112')], author: { login: 'andydarknessb' } },
+  ]));
+  assert.equal(row.figures.ownerFiled, 1);
+  assert.equal(row.figures.fleetFiled, 1);
+  assert.equal(row.figures.ownerFiled + row.figures.fleetFiled + row.figures.otherFiled, row.figures.escapedFromFleet.length, 'each escape is counted once');
+  assert.match(row.result, /\(#930 from PR #112, #931 from PR #112\), 1 filed by the owner, 1 by the fleet, 1 review follow-up/);
+});
+
+test('2026-12-23: an escape by no author, or by a third login, is counted once, as filed by neither', () => {
+  const root = fixtureWeek();
+  withTenantLogins(root);
+  const noAuthor = escapedRowOf(root, escapeGhStub([{ number: 933, createdAt: FILED, body: escapeFormBody(112) }]));
+  assert.equal(noAuthor.figures.escapedFromFleet.length, 1);
+  assert.equal(noAuthor.figures.otherFiled, 1);
+  assert.match(noAuthor.result, /\(#933 from PR #112\), 0 filed by the owner, 0 by the fleet, 1 by neither, /);
+  const thirdLogin = escapedRowOf(root, escapeGhStub([{ number: 934, createdAt: FILED, body: escapeFormBody(112), author: { login: 'someone-else' } }]));
+  assert.equal(thirdLogin.figures.otherFiled, 1);
+  assert.match(thirdLogin.result, /\(#934 from PR #112\), 0 filed by the owner, 0 by the fleet, 1 by neither, /);
+});
+
+test('2026-12-23: a tenant whose ownerLogin and fleetIdentity are one login cannot tell its filers apart, so its escapes count as filed by neither', () => {
+  const root = fixtureWeek();
+  fs.writeFileSync(path.join(root, 'tenants', 'endzone.json'), JSON.stringify({ name: 'endzone', github: 'andydarknessb/Endzone-Empire', branchPrefix: 'fleet/', ownerLogin: 'andydarknessb', fleetIdentity: 'andydarknessb' }));
+  const row = escapedRowOf(root, escapeGhStub([{ number: 936, createdAt: FILED, body: escapeFormBody(112), author: { login: 'andydarknessb' } }]));
+  assert.equal(row.figures.escapedFromFleet.length, 1);
+  assert.equal(row.figures.ownerFiled, 0);
+  assert.equal(row.figures.fleetFiled, 0);
+  assert.equal(row.figures.otherFiled, 1, 'counted once, in neither');
+  assert.match(row.result, /\(#936 from PR #112\), 0 filed by the owner, 0 by the fleet, 1 by neither, /);
+});
+
+test('2026-12-23: a week with no escape has no "filed by" clause', () => {
+  const root = fixtureWeek();
+  withTenantLogins(root);
+  const row = escapedRowOf(root, escapeGhStub([{ number: 935, createdAt: FILED, body: escapeFormBody(77), author: { login: 'andydarknessb' } }]));
+  assert.deepEqual(row.figures.escapedFromFleet, []);
+  assert.equal(row.figures.ownerFiled, 0);
+  assert.equal(row.figures.fleetFiled, 0);
+  assert.equal(row.figures.otherFiled, 0);
+  assert.doesNotMatch(row.result, /filed by/);
 });
 
 test('#131: before the template lands the escaped row reads 0 classified with N unclassified', () => {
@@ -784,89 +915,14 @@ test('#211: a corrupt triage ledger makes the Bounded authority row unknown and 
   fs.writeFileSync(path.join(root, 'state', 'triage', 'endzone.jsonl'), 'not json\n{"kind":"x"}\n');
   const card = build(root);
   assert.equal(card.rows.find((r) => r.key === 'boundedAuthority').status, 'unknown');
-  assert.equal(card.rows.find((r) => r.key === 'arbiterReturnRate').status, 'unknown');
   assert.equal(card.rows.find((r) => r.key === 'throughput').status, 'good');
 });
 
-// Spec fleet #382 ruling 2 (fleet #385): the Arbiter's return-or-edit rate on the Principal's proposals is the revert
-// trigger for the Principal's Sonnet tier. Its Verdicts are the Arbiter's four kinds in state/triage/<tenant>.jsonl; the
-// rate is the Verdicts returned or endorsed with edits over all of them. The scorecard week is read against the two
-// weeks before it, pooled, and a rise of more than 10 points is the trigger (watch). The revert itself stays Cory's call.
-const verdictRow = (kind, issue, at, extra = {}) => ({ kind, issue, at, actor: 'arbiter', bodyHash: `hash-${issue}`, commentUrl: `https://x/${issue}`, ...extra });
-const arbiterRow = (card) => card.rows.find((r) => r.key === 'arbiterReturnRate');
-test('#385: the Arbiter return-or-edit row reads three weeks of Verdicts, pools the two before for the baseline, and watches a rise over 10 points', () => {
-  const root = fixtureWeek();
-  triageRows(root, 'endzone', [
-    // 2026-09-21..27, the scorecard week: 4 Verdicts, 2 returned or endorsed with edits
-    verdictRow('returned', 22, '2026-09-22T10:00:00.000Z'),
-    verdictRow('endorsed-with-edits', 23, '2026-09-23T10:00:00.000Z', { edits: 'name the file' }),
-    verdictRow('endorsed', 24, '2026-09-24T10:00:00.000Z'),
-    verdictRow('escalated', 25, '2026-09-25T10:00:00.000Z', { reason: 'product-intent', question: 'Which tier?' }),
-    // 2026-09-14..20: 5 Verdicts, 2 returned or edited
-    verdictRow('endorsed', 21, '2026-09-15T10:00:00.000Z'),
-    verdictRow('endorsed', 26, '2026-09-16T10:00:00.000Z'),
-    verdictRow('endorsed', 27, '2026-09-17T10:00:00.000Z'),
-    verdictRow('endorsed-with-edits', 28, '2026-09-18T10:00:00.000Z', { edits: 'name the file' }),
-    verdictRow('returned', 29, '2026-09-19T10:00:00.000Z'),
-    // 2026-09-07..13: 6 Verdicts, 1 returned or edited
-    verdictRow('endorsed', 11, '2026-09-08T10:00:00.000Z'),
-    verdictRow('endorsed', 12, '2026-09-09T10:00:00.000Z'),
-    verdictRow('endorsed', 13, '2026-09-10T10:00:00.000Z'),
-    verdictRow('endorsed', 14, '2026-09-11T10:00:00.000Z'),
-    verdictRow('endorsed', 15, '2026-09-12T10:00:00.000Z'),
-    verdictRow('endorsed-with-edits', 16, '2026-09-13T10:00:00.000Z', { edits: 'name the file' }),
-    // Not Verdicts, or outside the three weeks: none of these counts.
-    { kind: 'proposed', issue: 30, at: '2026-09-23T10:00:00.000Z', bodyHash: 'hash-30', commentUrl: 'https://x/30', model: 'sonnet-5.5' },
-    { kind: 'approved', issue: 31, at: '2026-09-23T11:00:00.000Z', by: 'owner', bodyHash: 'hash-31', commentUrl: 'https://x/31' },
-    { kind: 'finalized', issue: 22, at: '2026-09-22T11:00:00.000Z', labels: ['ready-for-agent'] },
-    { kind: 'bounded-ready', issue: 32, at: '2026-09-24T10:00:00.000Z', bodyHash: 'hash-32' },
-    { kind: 'veto', issue: 32, at: '2026-09-25T10:00:00.000Z', by: 'owner' },
-    { kind: 'superseded', issue: 33, at: '2026-09-26T10:00:00.000Z', bodyHash: 'hash-33' },
-    { kind: 'consumed', through: '2026-09-26T10:00:00.000Z' },
-    verdictRow('endorsed', 34, '2026-09-28T00:00:00.000Z'),
-    verdictRow('returned', 35, '2026-09-06T23:59:00.000Z'),
-  ]);
-  // nidus's Verdicts count with endzone's: one returned in the scorecard week.
-  triageRows(root, 'nidus', [verdictRow('returned', 9, '2026-09-22T12:00:00.000Z')]);
-  const card = build(root);
-  const row = arbiterRow(card);
-  assert.equal(row.area, 'Arbiter return-or-edit rate');
-  assert.deepEqual(row.figures.weeks.map((w) => [w.label, w.verdicts, w.returnedOrEdited]), [['2026-09-21..2026-09-27', 5, 3], ['2026-09-14..2026-09-20', 5, 2], ['2026-09-07..2026-09-13', 6, 1]]);
-  assert.deepEqual(row.figures.baseline, { verdicts: 11, returnedOrEdited: 3, rate: 0.273 }, 'the two weeks before, pooled: 3 of 11');
-  assert.equal(row.figures.changePoints, 32.7, 'this week 60% against a pooled 27.3%');
-  assert.equal(row.figures.trigger, true);
-  assert.equal(row.status, 'watch');
-  assert.match(row.result, /3 of 5 \(60%\)/);
-  assert.match(row.result, /\+32\.7 points/);
-  assert.match(row.result, /revert trigger/);
-  assert.match(renderScorecard(card), /^\| Arbiter return-or-edit rate \|/m);
-});
-test('#385: the Arbiter return-or-edit row is n/a without a Verdict on both sides of the change, and good at exactly 10 points', () => {
-  const rowFor = (rows) => { const root = fixtureWeek(); triageRows(root, 'endzone', rows); return arbiterRow(build(root)); };
-  assert.equal(rowFor([]).status, 'n/a');
-  const thisWeekOnly = rowFor([verdictRow('endorsed', 22, '2026-09-22T10:00:00.000Z')]);
-  assert.equal(thisWeekOnly.status, 'n/a', 'no Verdict in the two weeks before to compare with');
-  assert.equal(thisWeekOnly.figures.changePoints, null);
-  // 2 of 4 this week (50%) against 4 of 10 pooled over the two weeks before (40%): a rise of exactly 10 points is not over the line.
-  const exact = rowFor([
-    verdictRow('returned', 22, '2026-09-22T10:00:00.000Z'),
-    verdictRow('endorsed-with-edits', 23, '2026-09-23T10:00:00.000Z', { edits: 'name the file' }),
-    verdictRow('endorsed', 24, '2026-09-24T10:00:00.000Z'),
-    verdictRow('escalated', 25, '2026-09-25T10:00:00.000Z', { reason: 'product-intent', question: 'Which tier?' }),
-    verdictRow('endorsed', 21, '2026-09-15T10:00:00.000Z'),
-    verdictRow('endorsed', 26, '2026-09-16T10:00:00.000Z'),
-    verdictRow('endorsed', 27, '2026-09-17T10:00:00.000Z'),
-    verdictRow('endorsed-with-edits', 28, '2026-09-18T10:00:00.000Z', { edits: 'name the file' }),
-    verdictRow('returned', 29, '2026-09-19T10:00:00.000Z'),
-    verdictRow('endorsed', 11, '2026-09-08T10:00:00.000Z'),
-    verdictRow('endorsed', 12, '2026-09-09T10:00:00.000Z'),
-    verdictRow('endorsed', 13, '2026-09-10T10:00:00.000Z'),
-    verdictRow('endorsed-with-edits', 14, '2026-09-11T10:00:00.000Z', { edits: 'name the file' }),
-    verdictRow('returned', 15, '2026-09-12T10:00:00.000Z'),
-  ]);
-  assert.equal(exact.figures.changePoints, 10);
-  assert.equal(exact.figures.trigger, false);
-  assert.equal(exact.status, 'good');
+// 2026-12-23 (fleet #469, one-pass triage #471): the Arbiter return-or-edit row is removed, so one PR owns the scorecard.
+test('2026-12-23: the Arbiter return-or-edit row is gone from the scorecard and its markdown', () => {
+  const card = build();
+  assert.equal(card.rows.some((r) => r.key === 'arbiterReturnRate'), false);
+  assert.doesNotMatch(renderScorecard(card), /return-or-edit/);
 });
 
 // #139 (ruled 2026-10-27): thresholds re-set from four weeks of scorecards.

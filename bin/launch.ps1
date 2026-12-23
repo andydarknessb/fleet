@@ -436,7 +436,7 @@ try {
   # --- durable coordination state, so every role loses direct file-editing tools on
   # --- state/work|events|archive (and, since ticket 07, state/exclusions - bin/exclusions.js
   # --- is that ledger's door - plus the digest projections, which only bin/digest.js
-  # --- writes); control-plane roles additionally lose engineering
+  # --- writes); project leads and sentinels additionally lose engineering
   # --- edits in tenant repos (they review and merge, ICs write); ICs lose direct
   # --- edits anywhere in fleet state. Rollback: state/flags/tool-contract-off skips
   # --- the injection without touching any launch gate.
@@ -451,8 +451,10 @@ try {
     # The Principal (ADR 0011) and the Arbiter (ADR 0017) are NOT on this list: settings deny rules cannot express an
     # allowlist, so its write boundary (docs/adr/*.md and its glossary, CONTEXT.md or GLOSSARY.md, in the tenant repo,
     # its status file, the triage ledger, its memory; the Arbiter's bounds mirror it) is enforced by hooks/principal-guard.ps1
-    # (fleet #39), registered in fleet-settings.json for every fleet session.
-    if ($Role -in @('project-lead', 'sentinel', 'arbiter')) {
+    # (fleet #39), registered in fleet-settings.json for every fleet session. fleet #471, ruling 10 (owner-confirmed 2026-12-23):
+    # the Arbiter is the triage seat and gets the Principal's docs-only write access, so it is off this list too. A settings deny
+    # cannot express that allowlist; the hook is its boundary.
+    if ($Role -in @('project-lead', 'sentinel')) {
       foreach ($tenantFile in @(Get-ChildItem "$FleetHome\tenants" -Filter *.json -ErrorAction SilentlyContinue)) {
         $tenantRepo = $null
         try { $tenantRepo = (Read-Json $tenantFile.FullName).repo } catch {}

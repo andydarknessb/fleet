@@ -277,3 +277,11 @@ CONTEXT.md says. Parity keeps being recorded. The revert trigger: if the
 Arbiter's return-or-edit rate on Principal proposals rises more than 10 points
 above the previous two weeks, the Principal goes back to Opus 5.5. The weekly
 scorecard reports the rate (fleet #385).
+
+## Amendment 2026-12-23 - the Principal is retired (ADR 0017, fleet #471, owner ruling)
+
+Triage is one pass: the Arbiter proposes and decides (ADR 0017, amendment of
+this date). Decision 5 stands: the triage scope is a frontier computed by a
+script, and the Arbiter now works it. Decision 6 stands: the boundary is a hook,
+and the Arbiter's is the rule set the Principal had. The 2026-11-06 amendment
+(the Principal on Sonnet 5.5) is void.

@@ -271,6 +271,41 @@ still applies. The fallbacks of 3 for a tenant with no `maxIcs` are unchanged.
 Supersedes the six-IC and cap-9 rulings above; usage is now bounded only by the
 weekly limit.
 
+## Amendment 2026-12-23 - triage is one pass and the Principal is retired (fleet #442, #471, owner ruling)
+
+Cory ruled on 2026-11-12 (fleet #442): if under 30% of the Arbiter's Verdicts in
+the week 2026-11-16 to 2026-11-22 were Plain endorsements, triage becomes one
+pass, the Arbiter triaging on Opus and the Principal retired. The count was 0 of
+22 (21 endorsed with edits, 1 escalated), and 22 of 170 in the month after. The
+second seat was rewriting nearly every proposal, so the first pass bought little.
+On 2026-12-23 he ruled to build it.
+
+- The Arbiter is the tenant's one triage seat. It reads the tickets and the
+  leads' escalations, writes the Triage proposal, and decides it at once through
+  the verdict door. Decision 1 ("A second seat decides") is superseded: one seat
+  proposes and decides. Decision 2 stands: an Endorsement is a Ruling the moment
+  it is posted.
+- The Principal role is retired. No roster row launches it, and
+  `agents/principal.md` is a retirement note.
+- The ledger kinds, the proposal's shape, the verdict door, the finalize script
+  and the owner's `Approved`, `Approved with:` and `Re-propose` are unchanged.
+  A proposal and its Verdict stay two comments, so each of those works as it did.
+- The Arbiter writes three kinds: `endorsed` for a self-contained proposal the
+  script finishes, `endorsed-with-edits` for one it finishes by hand in the same
+  turn, and `escalated` for the owner. Decision 5 (a Return is one round) no
+  longer applies: `returned` stays a valid kind for the history, and nothing
+  writes it.
+- A suspended Arbiter still proposes. Its proposals wait for the owner's
+  `Approved`.
+- The guard hook gives the Arbiter the write boundary the Principal had. A
+  Verdict by hand is refused in every role, the Arbiter included.
+- Tiers: the Arbiter stays on Opus at xhigh (which Opus is the next amendment's). The Principal tier of the
+  2026-11-06 amendment and its return-or-edit revert trigger are void, and the
+  scorecard row that carried the trigger is removed.
+
+Left for later (fleet #472): the inert `principal` branches in the launch door,
+the rotation policy and the tests, and the tenants' docs that name the Principal.
+
 ## Amendment 2026-12-23 - the Arbiter on Opus 5.6, the project lead and the reviewers on Sonnet 5.6 (owner ruling)
 
 Cory ruled on 2026-12-23: the fleet's defaults move one release up. The Arbiter

@@ -194,13 +194,21 @@ function proposalLines({ root, now }) {
       // Arbiter escalated is his. Without the Arbiter every pending proposal waits on his Approval.
       const arbiterLive = fs.existsSync(path.join(base, 'state', 'flags', 'arbiter-live'));
       // #451: a proposal on an issue the Watchdog's last read shows closed is not listed (readOpenIssues: no read, no drop).
-      const pending = projectTriage({ entries: readLedger(base, tenant), now: new Date(nowMs).toISOString(), openIssues: readOpenIssues(base, tenant) }).pending
-        .filter((row) => !arbiterLive || row.escalated)
+      const open = projectTriage({ entries: readLedger(base, tenant), now: new Date(nowMs).toISOString(), openIssues: readOpenIssues(base, tenant) }).pending
         .sort((a, b) => String(a.since).localeCompare(String(b.since)));
+      const pending = open.filter((row) => !arbiterLive || row.escalated);
       // Send-FleetPage cuts a body at 1024 characters: the line names at most MAX_ROWS issues.
       const named = pending.slice(0, MAX_ROWS).map((row) => `#${row.issue} (since ${formatAge(nowMs - new Date(row.since).getTime())})`).join(', ');
       const more = pending.length > MAX_ROWS ? ` and ${pending.length - MAX_ROWS} more` : '';
       if (pending.length) lines.push(`Proposals awaiting ${arbiterLive ? 'your ruling' : 'Approval'}, ${tenant}: ${named}${more}`);
+      // fleet #471 (QA ruling 7): while the Arbiter is suspended for this tenant it posts no verdict, so each open proposal with
+      // no outcome waits for the owner's Approved; the line above shows only the escalated ones while the Arbiter is live.
+      const waiting = open.filter((row) => !row.escalated);
+      if (fs.existsSync(path.join(base, 'state', 'flags', `arbiter-suspended-${tenant}`)) && waiting.length) {
+        const waitingNamed = waiting.slice(0, MAX_ROWS).map((row) => `#${row.issue} (since ${formatAge(nowMs - new Date(row.since).getTime())})`).join(', ');
+        const waitingMore = waiting.length > MAX_ROWS ? ` and ${waiting.length - MAX_ROWS} more` : '';
+        lines.push(`The Arbiter is suspended for ${tenant}: it posts no verdict, so these ${waiting.length} open proposal(s) wait for the owner's Approved, oldest first: ${waitingNamed}${waitingMore}`);
+      }
     } catch { /* a torn ledger costs this tenant's line, never the summary */ }
   }
   return lines;

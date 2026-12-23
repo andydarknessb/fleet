@@ -42,7 +42,7 @@ function Continue-With {
   if ($key -eq $script:lastKey) { $script:count++ } else { $script:count = 1 }
   $script:total++
   [IO.File]::WriteAllText($counterPath, (@{ count = $script:count; total = $script:total; lastAt = $now; continuedBecause = $key } | ConvertTo-Json -Compress), $utf8)
-  $hint = if ($role -eq 'principal') { "If a ticket should not be triaged by you, say so in your status file; the frontier drops it once it is routed, held, or assigned to the owner, unless it carries Cory's own Re-propose, which you answer." } elseif ($role -eq 'arbiter') { "Every proposal on the frontier gets exactly one verdict through the door; a proposal you cannot decide is an 'escalated' verdict, never a skipped one." } else { "If you judge an issue not launchable, hold it as agents/project-lead.md says (fleet #408, #406): a wait on another ticket of this tenant still in flight is a Frontier exclusion rechecked on its merge (exclusions.js add ... --recheck-event state-merged --recheck-issue <m>), a wait on an issue the fleet is not working is one rechecked on its close (--recheck-event issue-closed --recheck-issue <m>), and any other hold goes in state/skip/$tenant.json with a reason and its exclusion beside it. Either way this hook stops asking." }
+  $hint = if ($role -eq 'principal') { "If a ticket should not be triaged by you, say so in your status file; the frontier drops it once it is routed, held, or assigned to the owner, unless it carries Cory's own Re-propose, which you answer." } elseif ($role -eq 'arbiter') { "Record each proposal right after the gh call that posted it, then decide it through the verdict door: every proposal gets exactly one verdict, and one you cannot decide is an 'escalated' verdict, never a skipped one." } else { "If you judge an issue not launchable, hold it as agents/project-lead.md says (fleet #408, #406): a wait on another ticket of this tenant still in flight is a Frontier exclusion rechecked on its merge (exclusions.js add ... --recheck-event state-merged --recheck-issue <m>), a wait on an issue the fleet is not working is one rechecked on its close (--recheck-event issue-closed --recheck-issue <m>), and any other hold goes in state/skip/$tenant.json with a reason and its exclusion beside it. Either way this hook stops asking." }
   [Console]::Error.WriteLine("[fleet stop hook] Keep working: $reason (same-reason continuation $script:count/30, total $script:total/100 since last natural stop). $hint")
   exit 2
 }
@@ -62,45 +62,58 @@ if (-not $t) { Stop-Now 'no tenant file' }
 # --- principal (ADR 0011, fleet #38): continue while the triage frontier is non-empty.
 # --- bin/triage.js computes it from GitHub facts, the outbox and the triage ledger; an
 # --- unreadable frontier stops the session (fail closed), never "frontier empty".
-# --- The Arbiter (ADR 0017) reads the same script with --role arbiter: proposals awaiting a Verdict.
-if ($role -in @('principal', 'arbiter')) {
+# --- The Arbiter (ADR 0017; the one triage seat since fleet #471) reads it twice: --role arbiter for proposals
+# --- awaiting a Verdict, then the triage frontier itself.
+if ($role -eq 'principal') { Stop-Now 'the Principal role is retired (fleet #471, one-pass triage): the Arbiter is the triage seat. Do no triage work; this session is to be retired' }
+if ($role -eq 'arbiter') {
   $triageNode = $null
   if ($env:FLEET_NODE_PATH) { if (Test-Path -LiteralPath $env:FLEET_NODE_PATH -PathType Leaf) { $triageNode = $env:FLEET_NODE_PATH } }
   else { $triageCmd = Get-Command node -ErrorAction SilentlyContinue; if ($triageCmd) { $triageNode = $triageCmd.Source } }
   if (-not $triageNode) { Stop-Now 'node not found; the triage frontier cannot be computed, proposing nothing' }
-  $triageArgs = @('frontier', '--root', $home_, '--tenant', $tenant)
-  if ($role -eq 'arbiter') { $triageArgs += @('--role', 'arbiter') }
-  if ($env:FLEET_TRIAGE_ISSUES_FIXTURE) { $triageArgs += @('--fixture', $env:FLEET_TRIAGE_ISSUES_FIXTURE) }
-  $triageRaw = ''; $triageExit = 1; $frontierOut = $null
-  try { $triageRaw = & $triageNode "$home_\bin\triage.js" @triageArgs 2>&1 | Out-String; $triageExit = $LASTEXITCODE } catch { $triageRaw = "$($_.Exception.Message)" }
-  if ($triageExit -eq 0) { try { $frontierOut = ("$triageRaw".Trim() -split "`n")[-1] | ConvertFrom-Json } catch { $frontierOut = $null } }
-  if ($triageExit -ne 0 -or -not $frontierOut) {
-    $triageSnippet = ("$triageRaw" -replace '\s+', ' ').Trim()
-    if ($triageSnippet.Length -gt 200) { $triageSnippet = $triageSnippet.Substring(0, 200) }
-    Stop-Now "triage frontier unreadable (triage.js exit ${triageExit}; $triageSnippet); proposing nothing"
+  function Read-TriageFrontier {
+    param([string[]]$RoleArgs)
+    $triageArgs = @('frontier', '--root', $home_, '--tenant', $tenant) + @($RoleArgs)
+    if ($env:FLEET_TRIAGE_ISSUES_FIXTURE) { $triageArgs += @('--fixture', $env:FLEET_TRIAGE_ISSUES_FIXTURE) }
+    $triageRaw = ''; $triageExit = 1; $out = $null
+    try { $triageRaw = & $triageNode "$home_\bin\triage.js" @triageArgs 2>&1 | Out-String; $triageExit = $LASTEXITCODE } catch { $triageRaw = "$($_.Exception.Message)" }
+    if ($triageExit -eq 0) { try { $out = ("$triageRaw".Trim() -split "`n")[-1] | ConvertFrom-Json } catch { $out = $null } }
+    if ($triageExit -ne 0 -or -not $out) {
+      $triageSnippet = ("$triageRaw" -replace '\s+', ' ').Trim()
+      if ($triageSnippet.Length -gt 200) { $triageSnippet = $triageSnippet.Substring(0, 200) }
+      Stop-Now "triage frontier unreadable (triage.js exit ${triageExit}; $triageSnippet); proposing nothing"
+    }
+    return $out
   }
-  $eligible = @($frontierOut.eligible)
+  # fleet #471 (one-pass triage): the Arbiter is the one triage seat. Its own proposals that still await a Verdict come
+  # first (a turn that ended between the proposal and the door); then it works the triage frontier the Principal had.
+  $seatNote = ''
   if ($role -eq 'arbiter') {
-    if ($eligible.Count -gt 0) {
-      $verdicts = @($eligible | ForEach-Object { "#$($_.number)" })
+    $verdictOut = Read-TriageFrontier @('--role', 'arbiter')
+    $awaiting = @($verdictOut.eligible)
+    if ($awaiting.Count -gt 0) {
+      $verdicts = @($awaiting | ForEach-Object { "#$($_.number)" })
       Continue-With "verdict frontier: proposals awaiting your Verdict $($verdicts -join ', ') (oldest first). Re-read each cited premise, decide, post through 'node $($home_ -replace '\\', '/')/bin/triage.js verdict', then stop; the next turn re-reads the frontier"
     }
-    $why = if ($frontierOut.suspended) { "the Arbiter is suspended (state/flags/arbiter-suspended-$tenant stands; only Cory removes it)" } elseif ($frontierOut.paused) { 'PAUSE set' } else { "verdict frontier empty (proposals=$($frontierOut.counts.proposals), skipped=$(@($frontierOut.skipped).Count))" }
-    Stop-Now "$why; the watchdog wakes you"
+    if ($verdictOut.paused) { Stop-Now 'PAUSE set; the watchdog wakes you' }
+    if ($verdictOut.suspended) { $seatNote = " The Arbiter is suspended (state/flags/arbiter-suspended-$tenant stands; only Cory removes it): propose and record, post no verdict; a proposal then waits for Cory's Approved" }
   }
+  $frontierOut = Read-TriageFrontier @()
+  $eligible = @($frontierOut.eligible)
   if ($eligible.Count -gt 0) {
     $approvals = @($eligible | Where-Object { $_.kind -in @('approval', 'endorsement') } | ForEach-Object { "#$($_.number)" })
     $returned = @($eligible | Where-Object { $_.kind -eq 'returned' } | ForEach-Object { "#$($_.number)" })
     $escalations = @($eligible | Where-Object { $_.kind -eq 'escalation' } | ForEach-Object { "#$($_.number)" })
     $proposeNow = @($frontierOut.proposeNow | ForEach-Object { "#$_" })
+    $afterRecord = if ($role -eq 'arbiter' -and -not $seatNote) { "decide it with 'node $home_\bin\triage.js verdict', and take the next one; stop when these are done" } else { 'then stop' }
+    $proposeVerb = if ($role -eq 'arbiter') { 'triage (propose, record, then decide through the verdict door)' } else { 'propose triage for' }
     $parts = @()
     if ($approvals.Count -gt 0) { $parts += "finalize approved or endorsed $($approvals -join ', ')" }
     if ($returned.Count -gt 0) { $parts += "re-propose returned $($returned -join ', ') (supersede, answer each numbered reason)" }
     if ($escalations.Count -gt 0) { $parts += "rule on escalation(s) $($escalations -join ', ')" }
-    if ($proposeNow.Count -gt 0) { $parts += "propose triage for $($proposeNow -join ', ') (at most $($frontierOut.cap) this turn of $($frontierOut.counts.tickets) waiting)" }
-    Continue-With "triage frontier: $($parts -join '; '). Post on the issue first, record it with 'node $home_\bin\triage.js record', then stop; the next turn re-reads the frontier"
+    if ($proposeNow.Count -gt 0) { $parts += "$proposeVerb $($proposeNow -join ', ') (at most $($frontierOut.cap) this turn of $($frontierOut.counts.tickets) waiting)" }
+    Continue-With "triage frontier: $($parts -join '; '). Post on the issue first, record it with 'node $home_\bin\triage.js record', $afterRecord; the next turn re-reads the frontier.$seatNote"
   }
-  Stop-Now "triage frontier empty (issues=$($frontierOut.counts.issues), skipped=$(@($frontierOut.skipped).Count), consumed through $($frontierOut.consumedThrough)); the watchdog wakes you"
+  Stop-Now "triage frontier empty (issues=$($frontierOut.counts.issues), skipped=$(@($frontierOut.skipped).Count), consumed through $($frontierOut.consumedThrough)); the watchdog wakes you.$seatNote"
 }
 
 try { $checkPolicy = Get-TenantCheckPolicy $t } catch { Stop-Now "invalid tenant check policy: $($_.Exception.Message)" }

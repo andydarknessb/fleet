@@ -173,6 +173,20 @@ function Get-RefusalKind {
   return 'sync-refused'
 }
 
+function New-SameTreeAnswer {
+  param([string]$Def, [string]$Rel, [int]$Ahead)
+  return ([ordered]@{ synced = $false; escalate = $false; reason = "$Rel is $Ahead commit(s) ahead of $Def with no file different; the ruleset refused the fast-forward for required status checks that are not on its tip, and it adds no content $Def lacks, so there is nothing to bring back" } | ConvertTo-Json -Compress)
+}
+
+function Test-StatusCheckOnlyRefusal {
+  # fleet #468: a refusal that also names another violated rule is not a status-check-only refusal and still escalates.
+  param([string]$Text)
+  $status = 'required status checks?\b[^.]*\b(is|are) expected'
+  $items = @(("$Text" -split 'remote:') | ForEach-Object { "$_".Trim() } | Where-Object { $_.StartsWith('- ') })
+  if ($items.Count -eq 0) { return ("$Text" -match $status) }
+  return (@($items | Where-Object { $_ -notmatch $status }).Count -eq 0)
+}
+
 function Get-SyncStallMinutes {
   # config/cycle.json watchdog.syncStallMinutes: how long one sha may sit waiting on checks before it
   # becomes sync-stalled. Default 120; anything that is not a positive number reads as the default.
@@ -395,6 +409,10 @@ if ($LASTEXITCODE -ne 0) {
   }
   Write-Output ($result | ConvertTo-Json -Compress); exit 2
 }
+# fleet #468: a same-tree tip refused for required status checks nobody can post pages for nothing; every other outcome is as before.
+$sameTree = $false
+& git -C $repo diff --quiet --ignore-submodules=none "origin/$def" "origin/$rel" 2>$null
+if ($LASTEXITCODE -eq 0) { $sameTree = $true }
 if (-not $Apply) { Write-Output (@{ synced = $false; dryRun = $true; wouldFastForward = $ahead } | ConvertTo-Json -Compress); exit 0 }
 # fleet #274: read what the ruleset will judge before pushing. The lookups are best-effort: an unreadable
 # rules or status answer means push as today, and an ABSENT context (no status posted yet) is never a
@@ -471,6 +489,7 @@ if ($ok) {
     if ($unattested.escalate) { exit 2 }
     exit 0
   }
+  if ($sameTree -and (Test-StatusCheckOnlyRefusal $pushError)) { Write-Output (New-SameTreeAnswer -Def $def -Rel $rel -Ahead $ahead); exit 0 }
   Write-Output (@{ synced = $false; pushError = $pushError; escalate = $true; kind = 'sync-refused' } | ConvertTo-Json -Compress)
   exit 2
 }
