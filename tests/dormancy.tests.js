@@ -99,7 +99,7 @@ test('the gather counts escalations and in-flight Work records of its own tenant
     schemaVersion: 1,
     records: {
       'endzone:issue-7': { tenant: 'endzone', state: 'escalated' },
-      'endzone:issue-8': { tenant: 'endzone', state: 'implementing' },
+      'endzone:issue-8': { tenant: 'endzone', issue: 8, state: 'implementing' },
       'endzone:issue-9': { tenant: 'endzone', state: 'merged' },
       'other:issue-3': { tenant: 'other', state: 'escalated' },
     },
@@ -263,8 +263,55 @@ test('a full gh pr list with no fleet PR cannot prove there is none', () => {
   const capped = gatherFor(root, () => JSON.stringify(full));
   assert.equal(capped.facts.openPrs, null);
   assert.match(capped.errors.openPrs, /gh pr list hit its limit; cannot prove no fleet PR/);
+  writeJson(root, 'state/work/active.json', { schemaVersion: 1, records: { 'endzone:issue-9': { tenant: 'endzone', issue: 9, state: 'implementing' } } });
   full[99] = { number: 100, isDraft: false, headRefName: 'fleet/9-fix' };
   assert.equal(gatherFor(root, () => JSON.stringify(full)).facts.openPrs, 1, 'a fleet PR in a full list is counted, not refused');
+});
+
+// fleet #468: an open PR on a fleet/ branch counts only for a Work record of this tenant (the record's prNumber, or its issue in the branch name).
+const OWNER_PR = { number: 300, isDraft: false, headRefName: 'fleet/selfhost-plan' };
+function openPrsFor(root, records, prs) {
+  setWatermark(root, WATERMARK);
+  if (records) writeJson(root, 'state/work/active.json', { schemaVersion: 1, records });
+  return gatherFor(root, () => JSON.stringify(prs));
+}
+
+test('D1: a fleet PR with a Work record counts, beside an owner PR on a fleet/ branch with none (fleet #468)', () => {
+  const g = openPrsFor(tenantRoot(), { 'endzone:issue-8': { tenant: 'endzone', issue: 8, state: 'implementing' } }, [{ number: 31, isDraft: false, headRefName: 'fleet/8-fix' }, OWNER_PR]);
+  assert.deepEqual(g.errors, {});
+  assert.equal(g.facts.openPrs, 1);
+});
+
+test('D2: a record in hold counts its PR by prNumber, whatever the branch name (fleet #468)', () => {
+  const g = openPrsFor(tenantRoot(), { 'endzone:issue-9': { tenant: 'endzone', issue: 9, state: 'hold', github: { prNumber: 44 } } }, [{ number: 44, isDraft: false, headRefName: 'fleet/9-x' }, OWNER_PR]);
+  assert.deepEqual(g.errors, {});
+  assert.equal(g.facts.openPrs, 1);
+});
+
+test('D3: an owner PR on a fleet/ branch with no Work record leaves the tenant dormant (fleet #468)', () => {
+  const g = openPrsFor(tenantRoot(), null, [OWNER_PR]);
+  assert.deepEqual(g.errors, {});
+  assert.deepEqual(g.facts, QUIET);
+  assert.equal(dormancy.evaluateDormancy(g.facts, g.errors).dormant, true);
+});
+
+test('D4: a Work record of another tenant does not make a fleet/ PR count (fleet #468)', () => {
+  const g = openPrsFor(tenantRoot(), { 'nidus:issue-8': { tenant: 'nidus', issue: 8, state: 'implementing' } }, [{ number: 31, isDraft: false, headRefName: 'fleet/8-fix' }]);
+  assert.equal(g.facts.openPrs, 0);
+});
+
+test('D5: fleet/80-x is not the PR of issue 8 (fleet #468)', () => {
+  const g = openPrsFor(tenantRoot(), { 'endzone:issue-8': { tenant: 'endzone', issue: 8, state: 'implementing' } }, [{ number: 80, isDraft: false, headRefName: 'fleet/80-x' }]);
+  assert.equal(g.facts.openPrs, 0);
+});
+
+test('D6: an active.json that cannot be read keeps the open-PR fact unreadable (fleet #468)', () => {
+  const root = tenantRoot();
+  setWatermark(root, WATERMARK);
+  write(root, 'state/work/active.json', '{}\n');
+  const g = gatherFor(root, () => JSON.stringify([{ number: 31, isDraft: false, headRefName: 'fleet/8-fix' }]));
+  assert.equal(g.facts.openPrs, null);
+  assert.match(g.errors.openPrs, /no records object/);
 });
 
 // --- the snapshot the watchdog writes and Rotation and the Sentinel read ------------------------

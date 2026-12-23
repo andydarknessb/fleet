@@ -395,6 +395,9 @@ if ($LASTEXITCODE -ne 0) {
   }
   Write-Output ($result | ConvertTo-Json -Compress); exit 2
 }
+# fleet #468: same tree on both tips means nothing to bring back; a push would only be refused and paged (sync-refused).
+& git -C $repo diff --quiet "origin/$def" "origin/$rel" 2>$null
+if ($LASTEXITCODE -eq 0) { Write-Output (@{ synced = $false; reason = "$rel is $ahead commit(s) ahead of $def and adds no content $def lacks (release merge commit only); reconciles on the next release, no action needed"; escalate = $false } | ConvertTo-Json -Compress); exit 0 }
 if (-not $Apply) { Write-Output (@{ synced = $false; dryRun = $true; wouldFastForward = $ahead } | ConvertTo-Json -Compress); exit 0 }
 # fleet #274: read what the ruleset will judge before pushing. The lookups are best-effort: an unreadable
 # rules or status answer means push as today, and an ABSENT context (no status posted yet) is never a

@@ -103,7 +103,9 @@ try {
   Invoke-Git @('-C', $repoB, 'commit', '-q', '--allow-empty', '-m', 'init') | Out-Null
   Invoke-Git @('-C', $repoB, 'push', '-q', '-u', 'origin', 'main') | Out-Null
   Invoke-Git @('-C', $repoB, 'checkout', '-q', '-b', 'integration') | Out-Null
-  Invoke-Git @('-C', $repoB, 'commit', '-q', '--allow-empty', '-m', 'ff-only change') | Out-Null
+  Write-Utf8 "$repoB\ff-only.txt" 'ff-only content'
+  Invoke-Git @('-C', $repoB, 'add', '-A') | Out-Null
+  Invoke-Git @('-C', $repoB, 'commit', '-q', '-m', 'ff-only change') | Out-Null
   Invoke-Git @('-C', $repoB, 'push', '-q', '-u', 'origin', 'integration') | Out-Null
   # The hook lands only after the fixture's own setup pushes succeed - it exists to
   # refuse sync-integration.ps1's OWN fast-forward push, not the fixture's setup.
@@ -231,7 +233,7 @@ try {
     # owner/repo so the mock's PR url matches. $HookStderr, when given, is what the remote's
     # pre-receive says when it refuses; every push attempt it sees appends a line to
     # <dir>\hook-attempts.log.
-    param([string]$Name, [string]$HookStderr, [string]$ReviewStatus)
+    param([string]$Name, [string]$HookStderr, [string]$ReviewStatus, [switch]$Empty)
     $dir = Join-Path $ghDirRoot $Name
     [IO.Directory]::CreateDirectory($dir) | Out-Null
     $remote = "$testRoot\remote-$Name.git"; $repo = "$testRoot\repo-$Name"
@@ -243,7 +245,12 @@ try {
     Invoke-Git @('-C', $repo, 'commit', '-q', '--allow-empty', '-m', 'init') | Out-Null
     Invoke-Git @('-C', $repo, 'push', '-q', '-u', 'origin', 'main') | Out-Null
     Invoke-Git @('-C', $repo, 'checkout', '-q', '-b', 'integration') | Out-Null
-    Invoke-Git @('-C', $repo, 'commit', '-q', '--allow-empty', '-m', 'release tip') | Out-Null
+    if ($Empty) { Invoke-Git @('-C', $repo, 'commit', '-q', '--allow-empty', '-m', 'release tip') | Out-Null }
+    else {
+      Write-Utf8 "$repo\release-tip.txt" 'release tip'
+      Invoke-Git @('-C', $repo, 'add', '-A') | Out-Null
+      Invoke-Git @('-C', $repo, 'commit', '-q', '-m', 'release tip') | Out-Null
+    }
     Invoke-Git @('-C', $repo, 'push', '-q', '-u', 'origin', 'integration') | Out-Null
     if ($HookStderr) {
       [IO.Directory]::CreateDirectory("$remote\hooks") | Out-Null
@@ -693,6 +700,22 @@ try {
   $un = Run-Sync @('-Tenant', 'un', '-Apply')
   Assert-True ($script:lastExit -eq 0 -and $un.escalate -eq $false -and $un.kind -eq 'reconcile-held' -and $un.reconcilePr -eq 501) "a Reconcile PR the fast-forward path opens this run is pending, not escalated (exit $($script:lastExit), got $($un | ConvertTo-Json -Compress))"
   Assert-True (@(Get-Content "$($unFx.dir)\pr-create-calls.log").Count -eq 1) 'exactly one pr create on the fast-forward path'
+  # --- fleet #468: a release ahead only by commits that change no file has nothing to bring back. Same answer with or
+  # --- without -Apply, and no push attempt reaches the remote. A release commit that changes a file still pushes.
+  $eq1 = New-FfFixture 'eq1' 'Required status check "fleet-review" is expected.' -Empty
+  $env:MOCK_GH_DIR = $eq1.dir
+  $q1 = Run-Sync @('-Tenant', 'eq1', '-Apply')
+  Assert-True ($script:lastExit -eq 0 -and $q1.synced -eq $false -and "$($q1.reason)" -match 'adds no content' -and -not $q1.escalate) "a same-tree release must exit 0 without escalating (exit $($script:lastExit), got $($q1 | ConvertTo-Json -Compress))"
+  Assert-True (-not (Test-Path "$($eq1.dir)\hook-attempts.log")) 'a same-tree release must not attempt a push'
+  $eq2 = New-FfFixture 'eq2' 'Required status check "fleet-review" is expected.' -Empty
+  $env:MOCK_GH_DIR = $eq2.dir
+  $q2 = Run-Sync @('-Tenant', 'eq2')
+  Assert-True ($script:lastExit -eq 0 -and $q2.synced -eq $false -and "$($q2.reason)" -match 'adds no content' -and -not $q2.escalate) "a dry run of a same-tree release gives the same answer (exit $($script:lastExit), got $($q2 | ConvertTo-Json -Compress))"
+  Assert-True ("$($q2 | ConvertTo-Json -Compress)" -notmatch 'wouldFastForward') 'a dry run of a same-tree release must not report wouldFastForward'
+  $eq3 = New-FfFixture 'eq3'
+  $env:MOCK_GH_DIR = $eq3.dir
+  $q3 = Run-Sync @('-Tenant', 'eq3', '-Apply')
+  Assert-True ($script:lastExit -eq 0 -and $q3.synced -eq $true) "a release that changes a file is pushed with no ruleset mock (exit $($script:lastExit), got $($q3 | ConvertTo-Json -Compress))"
   $env:PATH = "$testRoot\mock-bin;$oldPath"
   Remove-Item Env:MOCK_REC_DIR, Env:MOCK_GH_DIR -ErrorAction SilentlyContinue
 
