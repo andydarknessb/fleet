@@ -316,14 +316,14 @@ function classifyEscape(issue) {
 // A bug filed from a fleet review finding (a non-blocking formal or risk finding ticketed at merge) was
 // caught by review, not escaped (ruled 2026-10-09). Only a review of the bug's own escaped-from PR counts:
 // "review of PR #<pr>", or "PR #<pr>" and a finding id within 80 characters on one line, with no other "PR #" between;
-// or "review of #<pr>" within 30 characters after "Follow-up from", "Found in" or "Findings from" on the same line (fleet #469 ruling 4).
+// or "review of #<pr>" within 30 characters after "Follow-up from", "Found in" or "Findings from" in the same sentence, not negated (fleet #469 rulings 4 and 5).
 // A bare artifact path or finding id, or a review of a different PR that merely found the bug, does not.
 function isReviewFollowUp(body, pr) {
   const text = String(body || '');
   if (!Number.isInteger(pr)) return false;
   return new RegExp(`\\breview of PR #${pr}\\b`, 'i').test(text)
     || new RegExp(`\\bPR #${pr}\\b(?:(?!PR #)[^\\n]){0,80}\\b(?:formal|risk)-\\d{3}`, 'i').test(text)
-    || new RegExp(`\\b(?:follow-ups? from|found in|findings? from)\\b[^\\n]{0,30}\\breview of #${pr}\\b`, 'i').test(text);
+    || new RegExp(`(?<!\\b(?:not|no|never)\\s)\\b(?:follow[- ]?ups? from|found in|findings? from)\\b[^\\n.;]{0,30}\\breview of #${pr}\\b`, 'i').test(text);
 }
 
 // Who filed a bug, counted once: the tenant's owner, its fleet account, or neither (another login, no author,

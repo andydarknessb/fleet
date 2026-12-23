@@ -245,6 +245,8 @@ test('2026-12-23: a PR-less review citation is a follow-up only when a filing wo
     ['review of PR #3469', 3469],
     ['Found in review of #3469', 3469],
     ['Findings from the formal review of #3469', 3469],
+    ['Follow up from the formal review of #3469', 3469],
+    ['Followup from the risk review of #3469', 3469],
   ];
   const escapes = [
     ['this escaped the formal review of #3469', 3469],
@@ -265,6 +267,13 @@ test('2026-12-23: a PR-less review citation is a follow-up only when a filing wo
     ['Escaped from PR #3469. We found the bug in prod; the review of #3469 did not catch it.', 3469],
     // The phrase and the citation more than 30 characters apart.
     ['Follow-up from the Opus second read and the formal review of #3469', 3469],
+    // A negated phrase, and a phrase that belongs to an earlier sentence.
+    ['Not found in the formal review of #3469; it escaped.', 3469],
+    ['Never found in the review of #3469', 3469],
+    ['Found in production. The formal review of #3469 passed it.', 3469],
+    ['Found in production; the review of #3469 passed it.', 3469],
+    ['The bug was found after merge; the review of #3469 missed it.', 3469],
+    ['No finding in the review of #3469 covered this.', 3469],
   ];
   for (const [body, pr] of followUps) assert.equal(isReviewFollowUp(body, pr), true, body);
   for (const [body, pr] of escapes) assert.equal(isReviewFollowUp(body, pr), false, body);
