@@ -1,7 +1,8 @@
 'use strict';
-// #132: once a week one zero-finding formal review on a diff over 150 changed lines is
-// picked for an independent opus second read, filed as a `second-read` fleet issue for
-// Cory's session to run. Red-tell: before bin/second-read.js nothing samples them.
+// #132: once a week one formal review on a diff over 150 changed lines is picked for an independent
+// opus second read, filed as a `second-read` fleet issue for Cory's session to run: the largest
+// zero-finding review, or when none qualifies the week's largest reviewed diff (fleet #470).
+// Red-tell: before bin/second-read.js nothing samples them.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -181,4 +182,185 @@ test('#132 review: the issue body states the configured threshold, not a hardcod
   const body = renderIssueBody(pick, week, settings);
   assert.match(body, /over 300 changed lines/);
   assert.doesNotMatch(body, /over 150 changed lines/);
+});
+
+// 2026-12-23 (fleet #470): when no zero-finding review qualifies, the week's largest reviewed diff is picked.
+const found = (...summaries) => summaries.map((summary, index) => ({ id: `f${index + 1}`, severity: 'major', category: 'correctness', summary }));
+const LARGEST_TITLE = "Second read: PR #202 (endzone), the week's largest reviewed diff (900 changed lines, 2 findings), week 2026-09-21..2026-09-27";
+function reviewedDiffs(root) {
+  reviewed(root, 1, 201, { findings: found('the guard is missing', 'a stale cache', 'an unused import') });
+  reviewed(root, 2, 202, { findings: found('the route is unguarded', 'the test is vacuous') });
+  reviewed(root, 3, 203, clean());
+  return { 201: size(300, 100), 202: size(700, 200), 203: size(20) };
+}
+const pickRows = (root) => fs.readFileSync(path.join(root, 'state', 'second-read', 'picks.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+
+test('#470 SR1: a week with a qualifying zero-finding review is picked as before, and its row says zero-finding', () => {
+  const root = rootDir();
+  const sizes = threeQualifying(root);
+  const dry = fileSecondRead({ root, now: NOW, gh: ghStub(sizes).gh, dryRun: true });
+  assert.equal(dry.pick.rule, 'zero-finding');
+  assert.equal(dry.title, 'Second read: PR #102 (endzone), zero-finding review on 900 changed lines, week 2026-09-21..2026-09-27');
+  assert.match(dry.body, /^Weekly reviewer audit \(fleet #132, spec #91\) for 2026-09-21\.\.2026-09-27: one zero-finding formal review on a diff over 150 changed lines, picked for an independent opus second read\. The pick is the largest such diff not already read\.$/m);
+  assert.match(dry.body, /recorded no findings: \\"Checked the routes and the tests; clean\.\\"/);
+  const stub = ghStub(sizes);
+  fileSecondRead({ root, now: NOW, gh: stub.gh });
+  const create = stub.created()[0];
+  assert.equal(create[create.indexOf('--title') + 1], dry.title);
+  assert.equal(pickRows(root)[0].rule, 'zero-finding');
+  assert.equal(pickRows(root)[0].findings, 0);
+});
+
+test('#470 SR2: with no zero-finding review, the 900-line reviewed diff beats the 400-line one, and the issue says it is the largest', () => {
+  const root = rootDir();
+  const sizes = reviewedDiffs(root);
+  const stub = ghStub(sizes);
+  const selection = selectSecondRead({ root, now: NOW, gh: stub.gh });
+  assert.equal(selection.pick.pr, 202);
+  assert.equal(selection.pick.rule, 'largest');
+  assert.equal(selection.pick.findings, 2);
+  assert.deepEqual(selection.candidates.map((c) => c.pr), [202, 201]);
+  const sized = stub.calls.filter((a) => a[0] === 'pr').map((a) => a[2]);
+  assert.equal(sized.length, 3);
+  assert.equal(new Set(sized).size, 3, 'each review is sized once: the zero-finding pass sizes 203 and the fallback reuses it');
+  const filing = ghStub(sizes);
+  const result = fileSecondRead({ root, now: NOW, gh: filing.gh });
+  assert.equal(result.outcome, 'filed');
+  const create = filing.created()[0];
+  assert.equal(create[create.indexOf('--title') + 1], LARGEST_TITLE);
+  const body = create[create.indexOf('--body') + 1];
+  assert.match(body, /^Weekly reviewer audit \(fleet #132, spec #91\) for 2026-09-21\.\.2026-09-27: no zero-finding formal review over 150 changed lines was left to read that week, so the pick is the largest reviewed diff, for an independent opus second read\.$/m);
+  assert.match(body, /Its formal review \(state\/reviews\/endzone_issue-2\/formal-001\.json\) recorded 2 findings: \\"1\) the route is unguarded; 2\) the test is vacuous\\"/);
+  assert.match(body, /^- The first review's findings \(2\): 1\) the route is unguarded; 2\) the test is vacuous$/m);
+  assert.match(body, /^- Diff size: 900 changed lines/m);
+  assert.match(body, /^- Diff size: 900 changed lines as the pull request stands \(700 additions, 200 deletions, 3 files\); the review read head 2a{39}$/m);
+  assert.equal(pickRows(root)[0].rule, 'largest');
+  assert.equal(pickRows(root)[0].findings, 2);
+  assert.equal(pickRows(root)[0].pr, 202);
+});
+
+test('#470 SR3: with no reviewed diff over the size floor, the week is no-candidate and nothing is filed', () => {
+  const root = rootDir();
+  reviewed(root, 1, 301, { findings: found('a nit') });
+  reviewed(root, 2, 302, clean());
+  const { gh, created } = ghStub({ 301: size(60, 40), 302: size(120) });
+  const result = fileSecondRead({ root, now: NOW, gh });
+  assert.equal(result.outcome, 'no-candidate');
+  assert.match(result.message, /no zero-finding formal review on a diff over 150 changed lines in 2026-09-21\.\.2026-09-27, and no reviewed diff over 150 changed lines/);
+  assert.equal(created().length, 0);
+  assert.equal(fs.existsSync(path.join(root, 'state', 'second-read', 'picks.jsonl')), false);
+});
+
+test('#470 SR4: a week the fallback already picked is already-picked, and nothing new is filed', () => {
+  const root = rootDir();
+  const sizes = reviewedDiffs(root);
+  const first = fileSecondRead({ root, now: NOW, gh: ghStub(sizes).gh });
+  assert.equal(first.pick.rule, 'largest');
+  const again = ghStub(sizes);
+  const result = fileSecondRead({ root, now: '2026-09-30T08:00:00.000Z', gh: again.gh });
+  assert.equal(result.outcome, 'already-picked');
+  assert.equal(result.pick.rule, 'largest');
+  assert.equal(again.calls.length, 0);
+  assert.equal(again.created().length, 0);
+});
+
+test('#470 SR5: a PR picked in an earlier week is passed over for the next largest reviewed diff', () => {
+  const root = rootDir();
+  const sizes = reviewedDiffs(root);
+  fs.mkdirSync(path.join(root, 'state', 'second-read'), { recursive: true });
+  // The 900-line PR was read in an earlier week under another artifact, so only its PR number can exclude it.
+  fs.writeFileSync(path.join(root, 'state', 'second-read', 'picks.jsonl'), `${JSON.stringify({ week: '2026-09-14..2026-09-20', tenant: 'endzone', artifact: 'state/reviews/endzone_issue-99/formal-001.json', pr: 202 })}\n`);
+  const selection = selectSecondRead({ root, now: NOW, gh: ghStub(sizes).gh });
+  assert.equal(selection.pick.pr, 201);
+  assert.equal(selection.pick.rule, 'largest');
+});
+
+test('#470 SR6: the lookup cap holds across both passes, and the reviews it stops are counted', () => {
+  const root = rootDir();
+  fs.writeFileSync(path.join(root, 'config', 'cycle.json'), JSON.stringify({ secondRead: { repo: 'andydarknessb/fleet', label: 'second-read', minChangedLines: 150, maxPrLookups: 2 } }));
+  reviewed(root, 1, 401, clean());
+  reviewed(root, 2, 402, clean());
+  reviewed(root, 3, 403, { findings: found('a') });
+  reviewed(root, 4, 404, { findings: found('b') });
+  const stub = ghStub({ 401: size(60, 40), 402: size(60, 40), 403: size(700, 200), 404: size(300, 100) });
+  const selection = selectSecondRead({ root, now: NOW, gh: stub.gh });
+  assert.equal(stub.calls.filter((a) => a[0] === 'pr').length, 2, 'no more sizes than the cap, across both passes');
+  assert.equal(selection.pick, null);
+  assert.equal(selection.skippedForCap, 2, 'the two findings reviews the cap stopped are counted');
+});
+
+// 2026-12-23 (fleet #470 follow-up): picks.jsonl holds three tenants' PR numbers, which overlap, so a pick passes over
+// only the PR of its own tenant with that number.
+test('2026-12-23: a PR number picked for another tenant does not pass over this tenant PR with that number', () => {
+  const setup = (earlier) => {
+    const root = rootDir();
+    reviewed(root, 1, 901, { findings: found('a guard', 'a cache', 'an import') });
+    reviewed(root, 2, 900, { findings: found('the route is unguarded', 'the test is vacuous') });
+    fs.mkdirSync(path.join(root, 'state', 'second-read'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'state', 'second-read', 'picks.jsonl'), `${JSON.stringify({ week: '2026-09-14..2026-09-20', ...earlier })}\n`);
+    return root;
+  };
+  const sizes = { 900: size(700, 200), 901: size(300, 100) };
+  const otherTenant = setup({ tenant: 'statelite', pr: 900, artifact: 'state/reviews/statelite_issue-9/formal-001.json' });
+  assert.equal(selectSecondRead({ root: otherTenant, now: NOW, gh: ghStub(sizes).gh }).pick.pr, 900, 'statelite PR 900 is not endzone PR 900');
+  const sameTenant = setup({ tenant: 'endzone', pr: 900, artifact: 'state/reviews/endzone_issue-99/formal-001.json' });
+  assert.equal(selectSecondRead({ root: sameTenant, now: NOW, gh: ghStub(sizes).gh }).pick.pr, 901, 'endzone PR 900 was read already');
+});
+
+// 2026-12-23 (fleet #470 ruling 2 and follow-ups): the cap line, the fallback wording, singular and numbered findings, and the size floor.
+test('#470 SR7: a week whose zero-finding candidates were all read in earlier weeks falls back to the largest reviewed diff', () => {
+  const root = rootDir();
+  reviewed(root, 1, 401, { findings: found('a guard', 'a cache') });
+  reviewed(root, 2, 402, clean());
+  fs.mkdirSync(path.join(root, 'state', 'second-read'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'state', 'second-read', 'picks.jsonl'), `${JSON.stringify({ week: '2026-09-14..2026-09-20', tenant: 'endzone', pr: 402, artifact: 'state/reviews/endzone_issue-2/formal-001.json' })}\n`);
+  const sizes = { 401: size(300, 100), 402: size(700, 200) };
+  const selection = selectSecondRead({ root, now: NOW, gh: ghStub(sizes).gh });
+  assert.equal(selection.pick.pr, 401);
+  assert.equal(selection.pick.rule, 'largest');
+  const filing = ghStub(sizes);
+  fileSecondRead({ root, now: NOW, gh: filing.gh });
+  const create = filing.created()[0];
+  const body = create[create.indexOf('--body') + 1];
+  assert.match(body, /^Weekly reviewer audit \(fleet #132, spec #91\) for 2026-09-21\.\.2026-09-27: no zero-finding formal review over 150 changed lines was left to read that week, so the pick is the largest reviewed diff, for an independent opus second read\.$/m);
+});
+
+test('#470 SR8: a largest pick says how many reviews the lookup cap left unsized', () => {
+  const root = rootDir();
+  fs.writeFileSync(path.join(root, 'config', 'cycle.json'), JSON.stringify({ secondRead: { repo: 'andydarknessb/fleet', label: 'second-read', minChangedLines: 150, maxPrLookups: 2 } }));
+  reviewed(root, 1, 201, { findings: found('a') });
+  reviewed(root, 2, 202, { findings: found('b', 'c') });
+  reviewed(root, 3, 203, { findings: found('d') });
+  const sizes = { 201: size(300, 100), 202: size(700, 200), 203: size(200, 100) };
+  const filing = ghStub(sizes);
+  const result = fileSecondRead({ root, now: NOW, gh: filing.gh });
+  assert.equal(result.pick.pr, 202);
+  const create = filing.created()[0];
+  const body = create[create.indexOf('--body') + 1];
+  assert.match(body, /^2 of 3 reviews were sized; 1 was not \(the lookup cap of 2\), so a larger diff may be among them\.$/m);
+});
+
+test('#470 SR9: one finding reads singular, a summary is flattened to one line and numbered, and the label says both rules', () => {
+  const root = rootDir();
+  reviewed(root, 1, 601, { findings: [{ id: 'f1', severity: 'major', category: 'correctness', summary: 'the guard is missing;\n   the cache is stale' }] });
+  const sizes = { 601: size(700, 200) };
+  const filing = ghStub(sizes);
+  fileSecondRead({ root, now: NOW, gh: filing.gh });
+  const create = filing.created()[0];
+  assert.equal(create[create.indexOf('--title') + 1], "Second read: PR #601 (endzone), the week's largest reviewed diff (900 changed lines, 1 finding), week 2026-09-21..2026-09-27");
+  const body = create[create.indexOf('--body') + 1];
+  assert.match(body, /recorded 1 finding: \\"1\) the guard is missing; the cache is stale\\"/);
+  assert.match(body, /^- The first review's findings \(1\): 1\) the guard is missing; the cache is stale$/m);
+  const label = filing.calls.find((a) => a[0] === 'label' && a[1] === 'create');
+  assert.equal(label[label.indexOf('--description') + 1], 'Weekly opus second read of a formal review (fleet #132)');
+});
+
+test('#470 SR10: a review with no size is never a candidate, whatever the size floor', () => {
+  const root = rootDir();
+  fs.writeFileSync(path.join(root, 'config', 'cycle.json'), JSON.stringify({ secondRead: { repo: 'andydarknessb/fleet', label: 'second-read', minChangedLines: -1 } }));
+  reviewed(root, 1, 701, { findings: found('a') });
+  const selection = selectSecondRead({ root, now: NOW, gh: ghStub({}).gh });
+  assert.deepEqual(selection.candidates, []);
+  assert.equal(selection.pick, null);
+  assert.deepEqual(selection.errors.map((e) => e.pr), [701]);
 });

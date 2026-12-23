@@ -72,7 +72,6 @@ const DEFAULTS = Object.freeze({
   escapedRate: { weak: 0.05 },
   fleetDeadRate: { watch: 0.02, weak: 0.1 },
   maxPrLookups: 50,
-  principalRevertPoints: 10,
 });
 const ROWS = [
   ['throughput', 'Throughput'],
@@ -87,7 +86,6 @@ const ROWS = [
   ['reviewPickup', 'Review pickup latency'],
   ['icCost', 'IC cost'],
   ['boundedAuthority', 'Bounded authority'],
-  ['arbiterReturnRate', 'Arbiter return-or-edit rate'],
   ['usageLimit', 'Weekly-limit points per unit'],
 ];
 const SEVERITY = { weak: 4, unknown: 3, watch: 2, good: 1, 'n/a': 0 };
@@ -317,27 +315,43 @@ function classifyEscape(issue) {
 
 // A bug filed from a fleet review finding (a non-blocking formal or risk finding ticketed at merge) was
 // caught by review, not escaped (ruled 2026-10-09). Only a review of the bug's own escaped-from PR counts:
-// "review of PR #<pr>", or "PR #<pr>" and a finding id within 80 characters on one line, with no other "PR #" between. A bare artifact
-// path or finding id, or a review of a different PR that merely found the bug, does not.
+// "review of PR #<pr>", or "PR #<pr>" and a finding id within 80 characters on one line, with no other "PR #" between;
+// or "review of #<pr>" within 30 characters after "Follow-up from", "Found in" or "Findings from" in the same sentence, not negated (fleet #469 rulings 4 and 5).
+// A bare artifact path or finding id, or a review of a different PR that merely found the bug, does not.
 function isReviewFollowUp(body, pr) {
   const text = String(body || '');
   if (!Number.isInteger(pr)) return false;
   return new RegExp(`\\breview of PR #${pr}\\b`, 'i').test(text)
-    || new RegExp(`\\bPR #${pr}\\b(?:(?!PR #)[^\\n]){0,80}\\b(?:formal|risk)-\\d{3}`, 'i').test(text);
+    || new RegExp(`\\bPR #${pr}\\b(?:(?!PR #)[^\\n]){0,80}\\b(?:formal|risk)-\\d{3}`, 'i').test(text)
+    || new RegExp(`(?<!\\b(?:not|no|never)\\s)\\b(?:follow[- ]?ups? from|found in|findings? from)\\b[^\\n.;]{0,30}\\breview of #${pr}\\b`, 'i').test(text);
+}
+
+// Who filed a bug, counted once: the tenant's owner, its fleet account, or neither (another login, no author,
+// or one login for both logins, which cannot tell the two apart).
+function filedBy(login, tenant) {
+  if (!login || !tenant || (tenant.owner && tenant.owner === tenant.fleet)) return 'other';
+  if (login === tenant.owner) return 'owner';
+  if (login === tenant.fleet) return 'fleet';
+  return 'other';
 }
 
 function escapedRow(base, week, merged, settings, gh) {
   const tenants = Object.entries(workState.readTenantConfigs(base)).filter(([, config]) => config && config.github);
+  const logins = tenantLogins(base);
   const bugs = [];
   try {
     for (const [name, config] of tenants) {
-      const listed = JSON.parse(gh(['issue', 'list', '-R', config.github, '--label', 'bug', '--state', 'all', '--search', `created:${week.monday}..${week.sunday}`, '--json', 'number,createdAt,body,comments', '--limit', '200']));
-      for (const issue of listed) bugs.push({ tenant: name, repo: config.github, prefix: config.branchPrefix || 'fleet/', number: issue.number, body: issue.body, ...classifyEscape(issue) });
+      const listed = JSON.parse(gh(['issue', 'list', '-R', config.github, '--label', 'bug', '--state', 'all', '--search', `created:${week.monday}..${week.sunday}`, '--json', 'number,createdAt,body,comments,author', '--limit', '200']));
+      for (const issue of listed) {
+        const login = String(issue.author?.login || '').toLowerCase();
+        bugs.push({ tenant: name, repo: config.github, prefix: config.branchPrefix || 'fleet/', number: issue.number, body: issue.body, filer: filedBy(login, logins[name]), ...classifyEscape(issue) });
+      }
     }
   } catch (error) {
     return { figures: { error: String(error.message || error).split('\n')[0] }, result: `unavailable: ${String(error.message || error).split('\n')[0]}`, status: 'unknown' };
   }
   const escapedFromFleet = [];
+  const escapeBugs = [];
   const reviewFollowUps = [];
   const namedNonFleet = [];
   let lookups = 0;
@@ -347,7 +361,10 @@ function escapedRow(base, week, merged, settings, gh) {
       lookups += 1;
       try { head = JSON.parse(gh(['pr', 'view', String(bug.pr), '-R', bug.repo, '--json', 'number,headRefName'])).headRefName || null; } catch { head = null; }
     }
-    if (head && head.startsWith(bug.prefix)) (isReviewFollowUp(bug.body, bug.pr) ? reviewFollowUps : escapedFromFleet).push({ issue: bug.number, pr: bug.pr });
+    if (head && head.startsWith(bug.prefix)) {
+      if (isReviewFollowUp(bug.body, bug.pr)) reviewFollowUps.push({ issue: bug.number, pr: bug.pr });
+      else { escapedFromFleet.push({ issue: bug.number, pr: bug.pr }); escapeBugs.push(bug); }
+    }
     else namedNonFleet.push(head ? { issue: bug.number, pr: bug.pr } : { issue: bug.number, pr: bug.pr, unverified: true });
   }
   // #213: `none` is a classification (no PR introduced the bug); `unknown` and a bug nothing classifies are not.
@@ -359,9 +376,13 @@ function escapedRow(base, week, merged, settings, gh) {
   let status = 'good';
   if (escapedFromFleet.length && merged >= settings.rateMinUnits && rate > settings.escapedRate.weak) status = 'weak';
   else if (escapedFromFleet.length) status = 'watch';
+  const ownerFiled = escapeBugs.filter((bug) => bug.filer === 'owner').length;
+  const fleetFiled = escapeBugs.filter((bug) => bug.filer === 'fleet').length;
+  const otherFiled = escapeBugs.filter((bug) => bug.filer === 'other').length;
+  const filedClause = escapedFromFleet.length ? `, ${ownerFiled} filed by the owner, ${fleetFiled} by the fleet${otherFiled ? `, ${otherFiled} by neither` : ''}` : '';
   return {
-    figures: { bugs: bugs.length, escapedFromFleet, reviewFollowUps, namedNonFleet, none, unknown, fromProposal, unclassified, merged, rate },
-    result: `${escapedFromFleet.length} escaped from a fleet PR${escapedFromFleet.length ? ` (${escapedFromFleet.map((e) => `#${e.issue} from PR #${e.pr}`).join(', ')})` : ''}, ${plural(reviewFollowUps.length, 'review follow-up')} from a fleet PR${reviewFollowUps.length ? ` (${reviewFollowUps.map((e) => `#${e.issue} from PR #${e.pr}`).join(', ')})` : ''}, ${namedNonFleet.length} named another PR, ${none.length} traced to no PR, ${unclassified} unclassified${unknown ? ` (${unknown} marked unknown)` : ''}, of ${plural(bugs.length, 'bug')} opened${rate !== null ? `; ${pct(rate)} of ${merged} merged` : ''}`,
+    figures: { bugs: bugs.length, escapedFromFleet, reviewFollowUps, namedNonFleet, none, unknown, fromProposal, unclassified, merged, rate, ownerFiled, fleetFiled, otherFiled },
+    result: `${escapedFromFleet.length} escaped from a fleet PR${escapedFromFleet.length ? ` (${escapedFromFleet.map((e) => `#${e.issue} from PR #${e.pr}`).join(', ')})` : ''}${filedClause}, ${plural(reviewFollowUps.length, 'review follow-up')} from a fleet PR${reviewFollowUps.length ? ` (${reviewFollowUps.map((e) => `#${e.issue} from PR #${e.pr}`).join(', ')})` : ''}, ${namedNonFleet.length} named another PR, ${none.length} traced to no PR, ${unclassified} unclassified${unknown ? ` (${unknown} marked unknown)` : ''}, of ${plural(bugs.length, 'bug')} opened${rate !== null ? `; ${pct(rate)} of ${merged} merged` : ''}`,
     status,
   };
 }
@@ -778,47 +799,6 @@ function usageLimitRow(base, week, merged) {
   return { figures, result, status: 'n/a' };
 }
 
-// Spec fleet #382 ruling 2 (fleet #385): the Arbiter's return-or-edit rate on the Principal's Triage proposals is the revert
-// trigger for the Principal's Sonnet tier. Its Verdicts are the Arbiter's four kinds in the triage ledger (ARBITER_KINDS, the
-// kinds bin/triage.js's verdict door writes); the rate is the Verdicts returned or endorsed with edits over all of them. The
-// scorecard week is read against the two weeks before it, pooled into one baseline, and a rise of more than
-// principalRevertPoints over that baseline is the trigger (watch). The scorecard only reports it: the revert is Cory's call.
-function arbiterReturnRow(base, week, settings) {
-  const { ARBITER_KINDS, readLedger } = require('./triage');
-  const dir = path.join(base, 'state', 'triage');
-  const verdicts = [];
-  if (fs.existsSync(dir)) {
-    for (const name of fs.readdirSync(dir).filter((entry) => entry.endsWith('.jsonl')).sort()) {
-      verdicts.push(...readLedger(base, name.slice(0, -'.jsonl'.length)).filter((entry) => ARBITER_KINDS.includes(entry.kind)));
-    }
-  }
-  const tally = (window) => {
-    const inside = verdicts.filter((entry) => inWeek(window, entry.at));
-    const edited = inside.filter((entry) => entry.kind === 'returned' || entry.kind === 'endorsed-with-edits').length;
-    return { label: window.label, verdicts: inside.length, returnedOrEdited: edited, rate: inside.length ? Math.round((edited / inside.length) * 1000) / 1000 : null };
-  };
-  const before = previousWeek(week.start);
-  const weeks = [tally(week), tally(before), tally(previousWeek(before.start))];
-  const [current, ...earlier] = weeks;
-  const baseline = { verdicts: earlier[0].verdicts + earlier[1].verdicts, returnedOrEdited: earlier[0].returnedOrEdited + earlier[1].returnedOrEdited };
-  // The change is taken from the exact ratios and rounded to 0.1 point before the trigger test, so float noise at exactly 10 reads 10.
-  const ratio = (counts) => (counts.verdicts ? counts.returnedOrEdited / counts.verdicts : null);
-  const currentRatio = ratio(current);
-  const baselineRatio = ratio(baseline);
-  baseline.rate = baselineRatio === null ? null : Math.round(baselineRatio * 1000) / 1000;
-  const changePoints = currentRatio === null || baselineRatio === null ? null : Math.round((currentRatio - baselineRatio) * 1000) / 10;
-  const trigger = changePoints !== null && changePoints > settings.principalRevertPoints;
-  const words = (counts) => (counts.verdicts ? `${counts.returnedOrEdited} of ${counts.verdicts} (${pct(counts.rate)})` : 'no Verdict');
-  const change = changePoints === null
-    ? 'no change to read, since one side has no Verdict'
-    : `${changePoints >= 0 ? '+' : ''}${changePoints} points against ${baseline.returnedOrEdited} of ${baseline.verdicts} (${pct(baseline.rate)}) over the two weeks before${trigger ? `, past the ${settings.principalRevertPoints}-point revert trigger` : ''}`;
-  return {
-    figures: { weeks, baseline, changePoints, revertPoints: settings.principalRevertPoints, trigger },
-    result: `returned or endorsed with edits ${words(current)} this week, ${words(earlier[0])} the week before, ${words(earlier[1])} the week before that; change ${change}`,
-    status: changePoints === null ? 'n/a' : (trigger ? 'watch' : 'good'),
-  };
-}
-
 function verifyWeek(base, week) {
   const runs = readHistory(base).filter((line) => inWeek(week, line.at));
   return { runs: runs.length, pass: runs.filter((line) => line.pass === true).length, fail: runs.filter((line) => line.pass === false).length };
@@ -882,12 +862,6 @@ function buildScorecard({ root, now, gh = defaultGh, collect = defaultCollect, d
     boundedAuthority: (() => {
       // A corrupt triage ledger makes this row unknown, never the whole scorecard.
       try { return boundedAuthorityRow(base, week); } catch (error) {
-        return { figures: { error: String(error.message || error).split('\n')[0] }, result: `unavailable: ${String(error.message || error).split('\n')[0]}`, status: 'unknown' };
-      }
-    })(),
-    arbiterReturnRate: (() => {
-      // A corrupt triage ledger makes this row unknown, never the whole scorecard.
-      try { return arbiterReturnRow(base, week, settings); } catch (error) {
         return { figures: { error: String(error.message || error).split('\n')[0] }, result: `unavailable: ${String(error.message || error).split('\n')[0]}`, status: 'unknown' };
       }
     })(),
