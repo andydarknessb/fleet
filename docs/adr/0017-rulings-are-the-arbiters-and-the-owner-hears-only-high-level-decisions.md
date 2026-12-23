@@ -320,3 +320,23 @@ The launch door gains the tokens `opus-5.6` and `sonnet-5.6`. `opus-5.5` and
 stay exact ids: a new release reaches the fleet by a ruling and a pin change,
 never by an alias. A running session picks the new model up at its next launch
 or rotation.
+
+## Amendment 2026-12-23 - one index for the Opus and Sonnet defaults, and a canary that proposes the next (owner ruling, fleet #477)
+
+Cory ruled on 2026-12-23: the fleet learns of a newer Opus or Sonnet and proposes
+it itself.
+
+- `config/models.json` is the single source of the two defaults. The launch door
+  reads it, `node bin/models.js sync` writes it into the `model:` line of each role
+  file of that family, and a test fails when the two disagree. Haiku is not in it:
+  its pin stays with the allowlist rehearsal of ADR 0016.
+- The model canary (`bin/model-canary.ps1`, daily) reads the public models page.
+  For a newer Opus or Sonnet id it runs a probe through the fleet's CLI at each
+  effort that family's roles use. A pass opens a pull request that changes the
+  index and those `model:` lines and nothing else. A fail files an issue. It
+  proposes an id once: a closed pull request is the owner declining.
+- The canary never merges. A bump is still a pull request the owner merges, so the
+  rule of the amendment above stands: exact ids, and each change on the record. A
+  later bump needs no amendment; its pull request is the record.
+- The probe proves that the id answers on this account, under its own name, at
+  those efforts. It judges neither cost nor quality, and the pull request says so.
