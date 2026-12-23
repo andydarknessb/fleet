@@ -7,7 +7,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const FAMILIES = ['opus', 'sonnet'];
-const ID = /^claude-(opus|sonnet)-(\d{1,2})(?:-(\d{1,2}))?$/;
+// A number is 0 or starts 1-9 (no leading zero), at most two digits.
+const ID = /^claude-(opus|sonnet)-(0|[1-9]\d?)(?:-(0|[1-9]\d?))?$/;
+// A candidate on a page: an id whole, with no letter, digit, _, - or @ next to it and no decimal (5-7.5) after it.
+// A sentence-ending full stop and a backtick still count.
+const CANDIDATE = /(?<![A-Za-z0-9_-])claude-(?:opus|sonnet)-(?:0|[1-9]\d?)(?:-(?:0|[1-9]\d?))?(?![A-Za-z0-9_@-]|\.\d)/g;
 const FENCE = /^---\r?$/;
 const MODEL_LINE = /^(model:[ \t]*)(\S+)([ \t]*\r?)$/;
 
@@ -85,9 +89,10 @@ function syncRoleFiles(root, { check = false } = {}) {
 // hyphens that starts with claude-, and parseModelId decides which candidates are ids. A family the page does not list is null.
 function newestOnPage(text) {
   const newest = { opus: null, sonnet: null };
-  for (const run of String(text).match(/[a-z0-9-]+/g) || []) {
-    const parsed = run.startsWith('claude-') ? parseModelId(run) : null;
-    if (parsed && (!newest[parsed.family] || compareModelIds(run, newest[parsed.family]) > 0)) newest[parsed.family] = run;
+  // shortcut: only the newest id per family is tried, so a newest id that fails its probe hides a lower new release; upgrade to walking the newer ids in order if a release ever lands that this account cannot use.
+  for (const id of String(text).match(CANDIDATE) || []) {
+    const parsed = parseModelId(id);
+    if (parsed && (!newest[parsed.family] || compareModelIds(id, newest[parsed.family]) > 0)) newest[parsed.family] = id;
   }
   return newest;
 }

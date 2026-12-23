@@ -25,8 +25,15 @@ $level = if ($exitCode -eq 0) { 'INFO' } else { 'ERROR' }
 [IO.File]::AppendAllText($logPath, "$(Now-Iso) $level exit=$exitCode`r`n$output`r`n", $Utf8)
 if ($exitCode -ne 0) {
   $last = $null
-  foreach ($line in @($output -split "`n")) { try { $last = $line | ConvertFrom-Json } catch {} }
-  $why = if ($last) { "$($last.outcome): $($last.detail)" } else { "exit $exitCode, no result line: $($output.Trim())" }
-  Send-FleetPage -Kind $Name -Title $Title -Body "The daily canary could not finish ($why). $Stays Log: state/$Name/$Name.log" -Priority high -NoToast:$NoToast | Out-Null
+  # a blank line after the result line parses to nothing: keep the last result line, do not overwrite it with $null
+  foreach ($line in @($output -split "`n")) { $parsed = $null; try { $parsed = $line | ConvertFrom-Json } catch {}; if ($parsed -is [pscustomobject]) { $last = $parsed } }
+  # the page is 1,024 characters at most: a long detail is cut, so the closing line and the log path always fit (review addendum A)
+  if ($last) { $detail = "$($last.detail)"; if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) + '...' }; $why = "$($last.outcome): $detail" }
+  else {
+    # no result line: the output without PowerShell's own error decoration (the "At ... char:" line, the "+" lines, CategoryInfo, FullyQualifiedErrorId)
+    $raw = (@($output -split "`n") | Where-Object { $_ -notmatch '^\s*At [A-Za-z]:\\|char:\d+|CategoryInfo|FullyQualifiedErrorId|^\s*\+|~{3,}|^\s*[A-Za-z]:\\.*\.ps1 : *$' }) -join ' '
+    $why = "exit $exitCode, no result line: $($raw.Trim())"
+  }
+  Send-FleetPage -Kind $Name -Title $Title -Body "The daily $Name could not finish ($why). $Stays Log: state/$Name/$Name.log" -Priority high -NoToast:$NoToast | Out-Null
   exit $exitCode
 }

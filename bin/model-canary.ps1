@@ -37,6 +37,8 @@ if (-not $FleetHome) { $FleetHome = Split-Path -Parent $PSScriptRoot }
 $fleetHomeArg = $FleetHome
 . "$PSScriptRoot\_common.ps1"
 $FleetHome = $fleetHomeArg
+# gh resolves the fleet repository from its working directory: run it in the checkout, as a hand run from the fleet folder does.
+Set-Location -LiteralPath $FleetHome
 $modelsJs = Join-Path $FleetHome 'bin\models.js'
 $scratchOut = Join-Path ([IO.Path]::GetTempPath()) ('fleet-model-canary-out-' + [guid]::NewGuid().ToString('N'))   # bodies, stderr, page
 [IO.Directory]::CreateDirectory($scratchOut) | Out-Null
@@ -44,7 +46,9 @@ $result = [ordered]@{ outcome = $null; dryRun = [bool]$DryRun; page = $null; fam
 $ghRepo = if ($Repo) { @('--repo', $Repo) } else { @() }
 $failOutcomes = @('claude-missing', 'gh-failed', 'worktree-failed', 'edit-failed', 'push-failed', 'pr-failed', 'issue-failed', 'family-failed')
 
-function Remove-Secret { param([string]$Text) ($Text -replace 'sk-[A-Za-z0-9_\-]{8,}', '<REDACTED>' -replace '(?i)(bearer|token|key)(["'':= ]+)[A-Za-z0-9_\-\.]{16,}', '$1$2<REDACTED>') }
+# Secrets out, and PowerShell's own error decoration (the "At ... char:" line, the "+" lines, CategoryInfo, FullyQualifiedErrorId)
+# out: neither belongs in a detail, an issue or a page (review addendum E). Every detail, probe text and public body passes here.
+function Remove-Secret { param([string]$Text) $t = (@("$Text" -split "`n") | Where-Object { $_ -notmatch '^\s*At [A-Za-z]:\\|char:\d+|CategoryInfo|FullyQualifiedErrorId|^\s*\+|~{3,}|^\s*[A-Za-z]:\\.*\.ps1 : *$' }) -join "`n"; ($t -replace 'sk-[A-Za-z0-9_\-]{8,}', '<REDACTED>' -replace '(?i)(bearer|token|key)(["'':= ]+)[A-Za-z0-9_\-\.]{16,}', '$1$2<REDACTED>') }
 function Finish { param([string]$Outcome, [string]$Detail = $null, [int]$Code = 0)
   Remove-Item -LiteralPath $scratchOut -Recurse -Force -ErrorAction SilentlyContinue
   $result.outcome = $Outcome
@@ -60,10 +64,16 @@ function Exe { param([string]$Exe, [string[]]$ArgList, [string]$Dir = $null)
   $script:exeErr = Remove-Secret ("$(Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue)".Trim())
   return (@($out | ForEach-Object { "$_" }) -join "`n").Trim()
 }
+# ConvertFrom-Json hands a JSON array on as one object (PS 5.1): enumerate it, so each row is read on its own (review item 4).
+function Read-Rows { param([string]$Text) $rows = $null; try { $rows = $Text | ConvertFrom-Json } catch {}; return ,@($rows | ForEach-Object { $_ }) }
 function Last-Json { param([string]$Text) $lines = @("$Text" -split "`n"); for ($i = $lines.Count - 1; $i -ge 0; $i--) { try { $o = $lines[$i] | ConvertFrom-Json; if ($o -is [pscustomobject]) { return $o } } catch {} }; return $null }
 
 # The family of an exact opus or sonnet id, or '' (haiku and every other id is never proposed).
-function Get-IdFamily { param([string]$Id) if ("$Id" -match '^claude-(opus|sonnet)-\d{1,2}(-\d{1,2})?$') { return $Matches[1] }; return '' }
+function Get-IdFamily { param([string]$Id) if ("$Id" -match '^claude-(opus|sonnet)-(0|[1-9]\d?)(-(0|[1-9]\d?))?$') { return $Matches[1] }; return '' }
+# The major and minor of an exact id (a minor of 0 when it has none), then the comparison: negative, zero or positive as the first is
+# older, the same or newer than the second.
+function Get-IdNumbers { param([string]$Id) if ("$Id" -match '-(\d+)(?:-(\d+))?$') { return @([int]$Matches[1], $(if ($Matches[2]) { [int]$Matches[2] } else { 0 })) }; return @(0, 0) }
+function Compare-ModelIds { param([string]$A, [string]$B) $x = Get-IdNumbers $A; $y = Get-IdNumbers $B; if ($x[0] -ne $y[0]) { return $x[0] - $y[0] }; return $x[1] - $y[1] }
 
 # The agents/*.md whose frontmatter model: is an exact opus or sonnet id: file, name, family, model, effort.
 function Get-RoleFiles { param([string]$Root)
@@ -113,12 +123,21 @@ function Get-ProbeTable { param($Probes)
     $effort = if ($p.effort) { $p.effort } else { 'default' }
     $names = @($p.modelUsage | Where-Object { $_ })
     $reported = if ($names.Count) { $names -join ', ' } else { 'none' }
-    $cost = if ($null -ne $p.costUsd) { '$' + $p.costUsd } else { 'n/a' }
+    $cost = if ($null -ne $p.costUsd) { '$' + ([double]$p.costUsd).ToString('0.0000', [Globalization.CultureInfo]::InvariantCulture) } else { 'n/a' }
     $rows += "| $effort | $(if ($p.pass) { 'pass' } else { 'fail' }) | $reported | $cost |"
   }
   return ($rows -join "`n")
 }
 
+# Remove-Secret, then at most 200 characters: what a probe puts in a public issue (review item 7).
+# What goes into a public issue or PR: no secret, the profile path as ~ (both slash forms), at most 20,000 characters (GitHub allows 65,536).
+function Get-PublicBody { param([string]$Text)
+  $t = Remove-Secret $Text
+  foreach ($form in @($env:USERPROFILE, ($env:USERPROFILE -replace '\\', '/'))) { if ($form) { $t = [regex]::Replace($t, [regex]::Escape($form), '~', [Text.RegularExpressions.RegexOptions]::IgnoreCase) } }
+  if ($t.Length -gt 20000) { $t = $t.Substring(0, 20000) + "`n`n(truncated)" }
+  return $t
+}
+function Cap-Text { param([string]$Text, [int]$Max = 200) $t = Remove-Secret $Text; if ($t.Length -gt $Max) { $t.Substring(0, $Max) } else { $t } }
 # shortcut: the probe proves the id answers under its own name at each effort, not that tools and hooks work on it (bin/cli-canary.ps1 proves those per CLI); upgrade if a model release ever breaks a tool call.
 # One probe from an empty scratch directory, bounded by -ProbeTimeoutSec. Passes when it exits 0, is_error is false and
 # modelUsage is keyed by the id, exactly. A probe that had to be killed reports the timeout and nothing else.
@@ -142,38 +161,52 @@ function Invoke-ModelProbe { param([string]$Model, [string]$Effort)
   } catch { $why += "could not start the CLI: $($_.Exception.Message)" }
   finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
   $j = Last-Json "$(Get-Content -LiteralPath $outPath -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)"
+  # a probe that had to be killed reports the timeout and nothing else; otherwise the pass rule is ruling 14's, exactly
   if ($timedOut) { $why += "timed out after ${ProbeTimeoutSec}s" }
-  elseif ($null -ne $p.exitCode -and $p.exitCode -ne 0) { $why += "exit code $($p.exitCode)" }
-  if ($j) {
-    $p.isError = $j.is_error
-    $p.modelUsage = @()   # an empty array assigned from an if-expression would unroll to $null
-    if ($j.modelUsage) { $p.modelUsage = @($j.modelUsage.PSObject.Properties | ForEach-Object { $_.Name }) }
-    $p.costUsd = $j.total_cost_usd
-    $p.result = Remove-Secret "$($j.result)"
-    if ($p.result.Length -gt 200) { $p.result = $p.result.Substring(0, 200) }
-    if ($j.is_error -ne $false) { $why += 'is_error is ' + $(if ($null -eq $j.is_error) { 'missing' } else { "$($j.is_error)".ToLower() }) }
-    if (-not (@($p.modelUsage) -ccontains $Model)) { $why += $(if (@($p.modelUsage).Count) { "modelUsage keyed by $($p.modelUsage -join ', '), not $Model" } else { 'no modelUsage' }) }
-  } elseif (-not $timedOut) {
-    $err = "$(Get-Content -LiteralPath $errPath -Raw -ErrorAction SilentlyContinue)".Trim()
-    $why += 'no JSON line on stdout' + $(if ($err) { "; stderr: $(Remove-Secret $err)" } else { '' })
+  else {
+    if ($null -eq $p.exitCode) { $why += 'no exit code' } elseif ($p.exitCode -ne 0) { $why += "exit code $($p.exitCode)" }
+    if ($j) {
+      $p.isError = $j.is_error
+      $p.modelUsage = @()
+      if ($j.modelUsage) { $p.modelUsage = @($j.modelUsage.PSObject.Properties | ForEach-Object { $_.Name }) }
+      $p.costUsd = $j.total_cost_usd
+      $p.result = Cap-Text "$($j.result)"
+      if (-not ($j.is_error -is [bool]) -or $j.is_error) { $why += 'is_error is ' + $(if ($null -eq $j.is_error) { 'missing' } else { "$($j.is_error)".ToLower() }) }
+      $others = @($p.modelUsage | Where-Object { $_ -and $_ -cne $Model })
+      if (-not @($p.modelUsage | Where-Object { $_ }).Count) { $why += 'no modelUsage' }
+      elseif ($others.Count) { $why += "modelUsage keyed by $($others -join ', '), not only by $Model" }
+    } else {
+      $err = Cap-Text "$(Get-Content -LiteralPath $errPath -Raw -ErrorAction SilentlyContinue)".Trim()
+      $why += 'no JSON line on stdout' + $(if ($err) { "; stderr: $err" } else { '' })
+    }
   }
   $p.pass = ($why.Count -eq 0)
   $p.why = $why -join '; '
   return $p
 }
 
+# The guard's own PR call, reused before a delete and after a failed create: every PR on the head by the canary's identity, in the
+# state asked for. $null when gh fails, so a failed check never reads as 'none' and never leads to a delete.
+function Get-HeadPrs { param([string]$PrBranch, [string]$State = 'all', [string]$Fields = 'number,state')
+  $o = Exe $GhExe (@('pr', 'list', '--state', $State, '--author', '@me', '--head', $PrBranch, '--json', $Fields) + $ghRepo)
+  if ($script:exeExit -ne 0) { return $null }
+  $rows = Read-Rows $o
+  return ,$rows
+}
 function Open-ModelIssue { param($Fam, $Failed)
   $cliVersion = Get-CliVersion
   $lines = @($Failed | ForEach-Object { "- effort $(if ($_.effort) { $_.effort } else { 'default' }): $($_.why). Result: $(if ($_.result) { $_.result } else { '(none)' })" })
   $body = @(
     "Fleet #477 model canary: $($Fam.to) is listed on $PageUrl and is newer than the fleet's $($Fam.family) default $($Fam.from). It failed the probe through the fleet's CLI ($cliVersion). No branch and no pull request: nothing moves.",
     '',
+    "While this issue is open the canary does not probe ``$($Fam.to)`` again. Close it and the next run tries again. A lower new release is not proposed while ``$($Fam.to)`` is the newest on the page: bump ``config/models.json`` by hand for that.",
+    '',
     (Get-ProbeTable $Fam.probes),
     '',
     'Failed probes:',
     ($lines -join "`n")
   ) -join "`n"
-  $bodyPath = Join-Path $scratchOut "issue-body-$($Fam.family).txt"; [IO.File]::WriteAllText($bodyPath, $body, $Utf8)
+  $bodyPath = Join-Path $scratchOut "issue-body-$($Fam.family).txt"; [IO.File]::WriteAllText($bodyPath, (Get-PublicBody $body), $Utf8)
   $out = Exe $GhExe (@('issue', 'create', '--title', "model-canary: $($Fam.to) failed the probe", '--body-file', $bodyPath) + $ghRepo)
   if ($script:exeExit -ne 0) { $Fam.outcome = 'issue-failed'; $Fam.detail = "gh issue create failed: $script:exeErr $out"; return }
   $Fam.issue = ($out -split "`n")[-1]
@@ -194,7 +227,14 @@ function Open-ModelPr { param($Fam, $Roles)
   try {
     $index = Join-Path $wt 'config\models.json'
     $text = [IO.File]::ReadAllText($index, $Utf8)
-    $old = "`"$($Fam.family)`": `"$($Fam.from)`""
+    # master's own value decides, not the checkout's: master may be ahead of the checkout (a hand bump while a deploy is held) or behind
+    # it; a family master already holds at the page's id or newer is current, with nothing pushed (review addendum C)
+    $held = ''
+    try { $held = "$((ConvertFrom-Json $text).($Fam.family))" } catch {}
+    if ((Get-IdFamily $held) -ne $Fam.family) { $Fam.outcome = 'edit-failed'; $Fam.detail = "master's config/models.json names no $($Fam.family) id"; return }
+    if ((Compare-ModelIds $held $Fam.to) -ge 0) { $Fam.outcome = 'current'; $Fam.detail = "master already holds $held"; return }
+    $Fam.from = $held
+    $old = "`"$($Fam.family)`": `"$held`""
     if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { $Fam.outcome = 'edit-failed'; $Fam.detail = "config/models.json does not hold $old exactly once"; return }
     [IO.File]::WriteAllText($index, $text.Replace($old, "`"$($Fam.family)`": `"$($Fam.to)`""), $Utf8)
     $wtModels = Join-Path $wt 'bin\models.js'
@@ -211,7 +251,14 @@ function Open-ModelPr { param($Fam, $Roles)
     $null = Exe $GitExe @('-c', 'user.email=fleet@example.invalid', '-c', 'user.name=fleet model-canary', 'commit', '--quiet', '--no-gpg-sign', '-m', $title) $wt
     if ($script:exeExit -ne 0) { $Fam.outcome = 'worktree-failed'; $Fam.detail = "git commit failed: $script:exeErr"; return }
     # a stale remote branch (an earlier run that failed after its push) would reject this push; the guard saw no PR for it
-    if (Exe $GitExe @('ls-remote', '--heads', $Remote, "refs/heads/$prBranch") $FleetHome) { $null = Exe $GitExe @('push', '--quiet', $Remote, '--delete', $prBranch) $FleetHome }
+    if (Exe $GitExe @('ls-remote', '--heads', $Remote, "refs/heads/$prBranch") $FleetHome) {
+      # an overlapping run may have opened a PR on this head since the guard: ask again before the stale branch goes, because deleting
+      # the branch would close that PR (review item 5a)
+      $late = Get-HeadPrs $prBranch
+      if ($null -eq $late) { $Fam.outcome = 'gh-failed'; $Fam.detail = "gh pr list failed before deleting the stale $($prBranch): $($script:exeErr)"; return }
+      if ($late.Count) { $Fam.outcome = 'duplicate'; $Fam.detail = "PR #$($late[0].number) on $prBranch is $($late[0].state), opened since the guard"; return }
+      $null = Exe $GitExe @('push', '--quiet', $Remote, '--delete', $prBranch) $FleetHome
+    }
     $null = Exe $GitExe @('push', '--quiet', $Remote, "HEAD:refs/heads/$prBranch") $wt
     if ($script:exeExit -ne 0) { $Fam.outcome = 'push-failed'; $Fam.detail = "git push $prBranch failed: $script:exeErr"; return }
     $cliVersion = Get-CliVersion
@@ -225,14 +272,20 @@ function Open-ModelPr { param($Fam, $Roles)
       '',
       "On merge: those roles launch on $($Fam.to). A running session moves at its next relaunch or rotation.",
       '',
+      "The bare ``opus`` and ``sonnet`` aliases are not moved by this pull request. If this machine pins them in ``~/.claude/settings.json`` (``ANTHROPIC_DEFAULT_OPUS_MODEL``, ``ANTHROPIC_DEFAULT_SONNET_MODEL``), change that by hand.",
+      '',
       "Not checked: what $($Fam.to) costs per unit of work, or how well it does a role's work. The probe proves only that the id answers on this account at these efforts.",
       '',
       'Rollback: revert this pull request. To decline: close it. The canary proposes an id once and will not open this again.'
     ) -join "`n"
-    $bodyPath = Join-Path $scratchOut "pr-body-$($Fam.family).txt"; [IO.File]::WriteAllText($bodyPath, $body, $Utf8)
+    $bodyPath = Join-Path $scratchOut "pr-body-$($Fam.family).txt"; [IO.File]::WriteAllText($bodyPath, (Get-PublicBody $body), $Utf8)
     $prOut = Exe $GhExe (@('pr', 'create', '--base', $Branch, '--head', $prBranch, '--title', $title, '--body-file', $bodyPath) + $ghRepo)
     if ($script:exeExit -ne 0) {
       $ghErr = "$script:exeErr $prOut"
+      # gh can create the PR and then fail (a timeout, a 502): an open PR on the head is the proposal, so its branch stays (review item 5b)
+      $open = Get-HeadPrs $prBranch 'open' 'number,state,url'
+      if ($null -eq $open) { $Fam.outcome = 'pr-failed'; $Fam.detail = "gh pr create failed and checking for its PR failed too, so the branch is kept: $ghErr"; return }
+      if ($open.Count) { $Fam.pr = "$($open[0].url)"; $Fam.outcome = 'pr-opened'; $Fam.detail = "gh pr create reported an error ($ghErr), but PR #$($open[0].number) is open"; return }
       $null = Exe $GitExe @('push', '--quiet', $Remote, '--delete', $prBranch) $FleetHome
       $Fam.outcome = 'pr-failed'; $Fam.detail = "gh pr create failed: $ghErr"; return
     }
@@ -247,12 +300,15 @@ function Open-ModelPr { param($Fam, $Roles)
 # family's outcome and returns; the caller goes on to the next family.
 function Invoke-Family { param($Fam, $Roles)
   $prBranch = "fleet/model-$($Fam.to)"
-  $prs = Exe $GhExe (@('pr', 'list', '--state', 'all', '--head', $prBranch, '--json', 'number,state') + $ghRepo)
-  if ($script:exeExit -ne 0) { $Fam.outcome = 'gh-failed'; $Fam.detail = "gh pr list failed: $script:exeErr"; return }
-  $issues = Exe $GhExe (@('issue', 'list', '--state', 'open', '--search', "model-canary $($Fam.to) in:title", '--json', 'number,title') + $ghRepo)
+  # the guard reads only the canary's own PRs and issues: the fleet repository is public (review item 3); any state (review item 2)
+  $prs = Get-HeadPrs $prBranch
+  if ($null -eq $prs) { $Fam.outcome = 'gh-failed'; $Fam.detail = "gh pr list failed: $script:exeErr"; return }
+  $issues = Exe $GhExe (@('issue', 'list', '--state', 'open', '--search', "model-canary $($Fam.to) in:title author:@me", '--json', 'number,title') + $ghRepo)
   if ($script:exeExit -ne 0) { $Fam.outcome = 'gh-failed'; $Fam.detail = "gh issue list failed: $script:exeErr"; return }
-  $pr = @(@(try { $prs | ConvertFrom-Json } catch {}) | Where-Object { $_ })
-  $dupIssue = @(@(try { $issues | ConvertFrom-Json } catch {}) | Where-Object { $_ -and "$($_.title)" -match ('model-canary.*' + [regex]::Escape($Fam.to) + '(?!\d)') })
+  $pr = $prs
+  # a title is read on its own, and the id ends where a digit, a hyphen or a dot-digit does not (claude-opus-6 is not claude-opus-6-1)
+  $issueRows = Read-Rows $issues
+  $dupIssue = @($issueRows | Where-Object { "$($_.title)" -match ('model-canary.*' + [regex]::Escape($Fam.to) + '(?![\d-])') })
   if ($pr.Count) { $Fam.outcome = 'duplicate'; $Fam.detail = "PR #$($pr[0].number) on $prBranch is $($pr[0].state)"; return }
   if ($dupIssue.Count) { $Fam.outcome = 'duplicate'; $Fam.detail = "open issue #$($dupIssue[0].number) names model-canary and $($Fam.to)"; return }
   if (-not $ClaudeExe) { try { $script:ClaudeExe = Resolve-ClaudeCli } catch { $Fam.outcome = 'claude-missing'; $Fam.detail = "$($_.Exception.Message)"; return } }

@@ -35,6 +35,12 @@ test('M1 parseModelId: family, major and minor of an exact id; null for anything
   }
 });
 
+// Round 1 (review item 10): a number with a leading zero is not an id; 0 on its own is (sonnet-4-0 is a real id).
+test('M1b parseModelId: a leading zero is not an id, a zero on its own is', () => {
+  assert.deepEqual(models.parseModelId('claude-sonnet-4-0'), { family: 'sonnet', major: 4, minor: 0 });
+  for (const id of ['claude-opus-05-7', 'claude-sonnet-5-06', 'claude-opus-5-007']) assert.equal(models.parseModelId(id), null, id);
+});
+
 test('M2 compareModelIds: newer by major then minor, numerically', () => {
   assert.ok(models.compareModelIds('claude-opus-5-10', 'claude-opus-5-9') > 0, '5.10 is newer than 5.9');
   assert.ok(models.compareModelIds('claude-opus-6', 'claude-opus-5-12') > 0, '6 is newer than 5.12');
@@ -126,6 +132,16 @@ test('N1 newestOnPage: the newest exact opus and sonnet id on a page, and the on
   assert.deepEqual(models.newestOnPage('claude-opus-5-6'), { opus: 'claude-opus-5-6', sonnet: null }, 'no sonnet id gives null');
   assert.deepEqual(models.newestOnPage('claude-opus-5-6-preview claude-opus-5-6-20270101'), { opus: null, sonnet: null }, 'suffixed ids are ignored');
   assert.deepEqual(models.newestOnPage(''), { opus: null, sonnet: null });
+});
+
+// Round 1 (review item 10): a candidate is a whole id. No letter, digit, underscore or @ next to it, no decimal after it,
+// and no leading zero in a number. A sentence-ending full stop and a backtick still count.
+test('N1 newestOnPage: a candidate is a whole id, not a fragment of a longer token', () => {
+  for (const text of ['claude-opus-5-7_preview', 'claude-opus-5-7Preview', 'claude-opus-5-7@20270101', 'claude-opus-5-7.5', 'claude-opus-05-7']) {
+    assert.equal(models.newestOnPage(text).opus, null, `not an id: ${text}`);
+  }
+  assert.equal(models.newestOnPage('The newest is claude-opus-5-7.').opus, 'claude-opus-5-7', 'a sentence-ending full stop counts');
+  assert.equal(models.newestOnPage('use `claude-opus-5-7` here').opus, 'claude-opus-5-7', 'an id in backticks counts');
 });
 
 // The newest CLI: { ok, current, newest, newer } on stdout; exit 2 when the index or the page cannot be read.
