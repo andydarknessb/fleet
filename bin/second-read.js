@@ -1,13 +1,14 @@
 'use strict';
 // #132 (spec #91): the weekly reviewer audit. Once a week, pick one formal review from the
-// previous Monday-to-Sunday week (bin/report-week.js) whose artifact says `noFindings` and
-// whose PR diff is over `config/cycle.json` `secondRead.minChangedLines` (150) changed
-// lines, and file one fleet issue labelled `second-read` asking Cory's session to run the
-// existing `qa-reviewer` definition on opus against that PR (ruled 2026-09-24: a request
-// to Cory's session, no new role). The pick is deterministic for the week: the largest
-// diff not already picked (ties: lowest PR number). When no zero-finding review qualifies, the
-// week's largest reviewed diff is picked instead (ruled 2026-12-23; the pick row's `rule` says which). A re-review (an artifact with a
-// `priorArtifact`) is not a candidate: it read only the fix range after findings.
+// previous Monday-to-Sunday week (bin/report-week.js) whose PR diff is over
+// `config/cycle.json` `secondRead.minChangedLines` (150) changed lines, and file one fleet
+// issue labelled `second-read` asking Cory's session to run the existing `qa-reviewer`
+// definition on opus against that PR (ruled 2026-09-24: a request to Cory's session, no new
+// role). The pick (ruled 2026-12-23): the largest such diff whose review says no findings
+// (`noFindings`); when none qualifies, the week's largest reviewed diff whatever its findings.
+// The size is the PR's size as it stands (`gh pr view`). Ties go to the lowest PR number, and a
+// re-review (an artifact with a `priorArtifact`) is never a candidate: it read only the fix range
+// after findings. The pick row's `rule` says which rule chose it.
 //
 // Picks are recorded in state/second-read/picks.jsonl, so a second run in the same week
 // files nothing and the same review is never picked twice. No candidate files nothing and
@@ -100,7 +101,7 @@ function selectSecondRead({ root, now, gh = defaultGh } = {}) {
     const findings = Array.isArray(artifact.findings) ? artifact.findings : [];
     if (!statement && !findings.length) continue;
     const tenant = String(event.recordId).split(':')[0];
-    reviews.push({ recordId: event.recordId, tenant, repo: tenants[tenant]?.github || null, pr: prs.get(event.recordId) || null, artifact: relative, reviewer: artifact.reviewer || event.actor || 'unknown', reviewedAt: event.at, headSha: event.changes.headSha || artifact.headSha || null, zeroFinding: Boolean(statement), statement, findings: findings.length, summary: findings.map((finding) => String(finding?.summary || finding?.id || '')).join('; ') });
+    reviews.push({ recordId: event.recordId, tenant, repo: tenants[tenant]?.github || null, pr: prs.get(event.recordId) || null, artifact: relative, reviewer: artifact.reviewer || event.actor || 'unknown', reviewedAt: event.at, headSha: event.changes.headSha || artifact.headSha || null, zeroFinding: Boolean(statement), statement, findings: findings.length, summary: summarize(findings) });
   }
   const errors = [];
   const sizes = new Map();
@@ -129,32 +130,42 @@ function selectSecondRead({ root, now, gh = defaultGh } = {}) {
     const found = [];
     for (const entry of pool) {
       const size = sizeOf(entry);
-      const changedLines = size ? size.additions + size.deletions : 0;
+      if (!size) continue;
+      const changedLines = size.additions + size.deletions;
       if (changedLines > settings.minChangedLines) found.push({ ...entry, ...size, changedLines, alreadyPicked: isPicked(entry) });
     }
     return found.sort((a, b) => b.changedLines - a.changedLines || a.pr - b.pr || a.artifact.localeCompare(b.artifact));
   };
   const zero = measure(reviews.filter((entry) => entry.zeroFinding), (entry) => picked.has(entry.artifact));
   const zeroPick = zero.find((candidate) => !candidate.alreadyPicked);
-  if (zeroPick) return { week, settings, candidates: zero, pick: { ...zeroPick, rule: 'zero-finding' }, errors, skippedForCap: capped.size };
+  if (zeroPick) return { week, settings, candidates: zero, pick: { ...zeroPick, rule: 'zero-finding' }, errors, skippedForCap: capped.size, sized: [...sizes.values()].filter(Boolean).length };
   const largest = measure(reviews, (entry) => picked.has(entry.artifact) || pickedPrs.has(`${entry.tenant}#${entry.pr}`));
   const largestPick = largest.find((candidate) => !candidate.alreadyPicked);
-  return { week, settings, candidates: largest, pick: largestPick ? { ...largestPick, rule: 'largest' } : null, errors, skippedForCap: capped.size };
+  return { week, settings, candidates: largest, pick: largestPick ? { ...largestPick, rule: 'largest' } : null, errors, skippedForCap: capped.size, sized: [...sizes.values()].filter(Boolean).length };
 }
 
-function renderIssueBody(pick, week, settings = DEFAULTS) {
+// The findings' summaries, each on one line and numbered: "1) first; 2) second".
+function summarize(findings) {
+  return findings.map((finding) => String(finding?.summary || finding?.id || '').replace(/\s+/g, ' ').trim()).filter(Boolean).map((text, index) => `${index + 1}) ${text}`).join('; ');
+}
+
+function renderIssueBody(pick, week, settings = DEFAULTS, cap = { sized: 0, skipped: 0 }) {
   const prUrl = `https://github.com/${pick.repo}/pull/${pick.pr}`;
   const largest = pick.rule === 'largest';
   const said = (largest ? pick.summary : pick.statement).replace(/"/g, "'");
-  const recorded = largest ? `recorded ${pick.findings} finding(s): "${said}"` : `recorded no findings: "${said}"`;
+  const recorded = largest ? `recorded ${pick.findings} ${pick.findings === 1 ? 'finding' : 'findings'}: "${said}"` : `recorded no findings: "${said}"`;
   const prompt = `Second read of ${prUrl} at head ${pick.headSha}. Its formal review (${pick.artifact}) ${recorded}. Review the whole diff from the angle: correctness and spec, the angle a formal review owns. Return findings with file:line, severity and category, or one line saying you agree.`;
+  const capLines = largest && cap.skipped > 0 ? [`${cap.sized} of ${cap.sized + cap.skipped} reviews were sized; ${cap.skipped} ${cap.skipped === 1 ? 'was' : 'were'} not (the lookup cap of ${settings.maxPrLookups}), so a larger diff may be among them.`] : [];
   return [
     largest
-      ? `Weekly reviewer audit (fleet #132, spec #91) for ${week.label}: no zero-finding formal review over ${settings.minChangedLines} changed lines qualified that week, so the pick is the largest reviewed diff, for an independent opus second read.`
+      ? `Weekly reviewer audit (fleet #132, spec #91) for ${week.label}: no zero-finding formal review over ${settings.minChangedLines} changed lines was left to read that week, so the pick is the largest reviewed diff, for an independent opus second read.`
       : `Weekly reviewer audit (fleet #132, spec #91) for ${week.label}: one zero-finding formal review on a diff over ${settings.minChangedLines} changed lines, picked for an independent opus second read. The pick is the largest such diff not already read.`,
+    ...capLines,
     '',
     `- PR: ${prUrl} (${pick.recordId})`,
-    `- Diff size: ${pick.changedLines} changed lines (${pick.additions} additions, ${pick.deletions} deletions, ${pick.changedFiles} files)`,
+    largest
+      ? `- Diff size: ${pick.changedLines} changed lines as the pull request stands (${pick.additions} additions, ${pick.deletions} deletions, ${pick.changedFiles} files); the review read head ${pick.headSha}`
+      : `- Diff size: ${pick.changedLines} changed lines (${pick.additions} additions, ${pick.deletions} deletions, ${pick.changedFiles} files)`,
     `- First reviewer: ${pick.reviewer}, at ${pick.reviewedAt}, head ${pick.headSha}`,
     `- Artifact: ${pick.artifact}`,
     largest ? `- The first review's findings (${pick.findings}): ${pick.summary}` : `- The first review's statement: ${pick.statement}`,
@@ -191,11 +202,11 @@ function fileSecondRead({ root, now, gh = defaultGh, dryRun = false } = {}) {
   }
   const { pick, settings } = selection;
   const title = pick.rule === 'largest'
-    ? `Second read: PR #${pick.pr} (${pick.tenant}), the week's largest reviewed diff (${pick.changedLines} changed lines, ${pick.findings} findings), week ${week.label}`
+    ? `Second read: PR #${pick.pr} (${pick.tenant}), the week's largest reviewed diff (${pick.changedLines} changed lines, ${pick.findings} ${pick.findings === 1 ? 'finding' : 'findings'}), week ${week.label}`
     : `Second read: PR #${pick.pr} (${pick.tenant}), zero-finding review on ${pick.changedLines} changed lines, week ${week.label}`;
-  const body = renderIssueBody(pick, week, settings);
+  const body = renderIssueBody(pick, week, settings, { sized: selection.sized, skipped: selection.skippedForCap });
   if (dryRun) return { outcome: 'would-file', week, pick, candidates: selection.candidates, errors: selection.errors, skippedForCap: selection.skippedForCap, title, body };
-  gh(['label', 'create', settings.label, '-R', settings.repo, '--color', '5319E7', '--description', 'Weekly opus second read of a zero-finding review (fleet #132)', '--force']);
+  gh(['label', 'create', settings.label, '-R', settings.repo, '--color', '5319E7', '--description', 'Weekly opus second read of a formal review (fleet #132)', '--force']);
   const url = String(gh(['issue', 'create', '-R', settings.repo, '--title', title, '--label', settings.label, '--body', body])).trim().split(/\r?\n/).pop();
   const number = Number((url.match(/\/issues\/(\d+)$/) || [])[1]) || null;
   appendPick(base, { week: week.label, at, recordId: pick.recordId, tenant: pick.tenant, pr: pick.pr, changedLines: pick.changedLines, reviewer: pick.reviewer, artifact: pick.artifact, rule: pick.rule, findings: pick.findings, issueUrl: url, issueNumber: number });

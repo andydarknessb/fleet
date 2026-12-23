@@ -155,6 +155,15 @@ test('a bug filed from the formal review of its own escaped-from PR is a review 
   assert.equal(escaped.scan({ issues: [bug(51, 'The guard misses an empty list.\n\n### Escaped from PR #\n\n1007')] }).wrote, true, 'the same bug without the review citation still suspends');
 });
 
+test('2026-12-23: a PR-less review citation is a follow-up only after a filing word, so a review that missed the bug is still evidence', () => {
+  const followUp = world();
+  const result = followUp.scan({ issues: [bug(52, 'Follow-up from the formal review of #1007: the guard misses an empty list.\n\n### Escaped from PR #\n\n1007')] });
+  assert.equal(result.suspended, false);
+  assert.equal(followUp.pages.length, 0);
+  const missed = world();
+  assert.equal(missed.scan({ issues: [bug(53, 'The review of #1007 missed it.\n\n### Escaped from PR #\n\n1007')] }).wrote, true, 'a review that missed the bug is not its follow-up');
+});
+
 test('a bug from some other PR, a bug older than the endorsement, or a non-bug is not evidence; a fixture file is read like a live query', () => {
   const w = world();
   const result = w.scan({ issues: [

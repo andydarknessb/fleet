@@ -134,7 +134,7 @@ test('#131: the review gate counts formal and risk reviews and separates acknowl
 test('#131: the escaped-defects row prints the classified and the unclassified count', () => {
   const card = build();
   const row = card.rows.find((r) => r.key === 'escapedDefects');
-  assert.deepEqual(row.figures, { bugs: 4, escapedFromFleet: [{ issue: 900, pr: 112 }], reviewFollowUps: [], namedNonFleet: [{ issue: 903, pr: 77 }], none: [], unknown: 0, fromProposal: 0, unclassified: 2, merged: 4, rate: 0.25, ownerFiled: 0, fleetFiled: 0 });
+  assert.deepEqual(row.figures, { bugs: 4, escapedFromFleet: [{ issue: 900, pr: 112 }], reviewFollowUps: [], namedNonFleet: [{ issue: 903, pr: 77 }], none: [], unknown: 0, fromProposal: 0, unclassified: 2, merged: 4, rate: 0.25, ownerFiled: 0, fleetFiled: 0, otherFiled: 1 });
   assert.match(row.result, /1 escaped from a fleet PR/);
   assert.match(row.result, /2 unclassified/);
 });
@@ -175,7 +175,7 @@ test('2026-10-09: a plain fleet-PR bug still escapes beside a review follow-up',
   assert.deepEqual(row.figures.reviewFollowUps, [{ issue: 920, pr: 112 }]);
   assert.equal(row.figures.rate, 0.25, 'only the true escape is over the 4 merged');
   assert.notEqual(row.status, 'good');
-  assert.match(row.result, /1 escaped from a fleet PR \(#922 from PR #112\), 0 filed by the owner, 0 by the fleet, 1 review follow-up from a fleet PR \(#920 from PR #112\)/);
+  assert.match(row.result, /1 escaped from a fleet PR \(#922 from PR #112\), 0 filed by the owner, 0 by the fleet, 1 by neither, 1 review follow-up from a fleet PR \(#920 from PR #112\)/);
 });
 
 test('2026-10-09: isReviewFollowUp counts only a fleet review of the bug\'s own escaped-from PR', () => {
@@ -232,7 +232,29 @@ test('2026-12-23: "Found in the formal review of #N" about another PR is still a
 test('2026-12-23: "review of #N" matches only that whole number, and "review of PR #N" still matches', () => {
   assert.equal(isReviewFollowUp('review of #34690', 3469), false);
   assert.equal(isReviewFollowUp('review of PR #3469', 3469), true);
-  assert.equal(isReviewFollowUp('review of #3469', 3469), true);
+  assert.equal(isReviewFollowUp('review of #3469', 3469), false, 'a PR-less citation needs a filing word before it');
+  assert.equal(isReviewFollowUp('Found in the review of #3469', 3469), true);
+});
+
+// 2026-12-23 (fleet #469 ruling 4): "review of #N" without "PR" counts only with a filing word before it on its line.
+test('2026-12-23: a PR-less review citation is a follow-up only when a filing word precedes it on its line', () => {
+  const followUps = [
+    ['Follow-up from the formal review of #3469 (ticket #3421), findings in state/reviews/endzone_issue-3421/formal-001.json.', 3469],
+    ['Found in the formal review of #63 (state/reviews/statelite_issue-63/formal-001.json), all minor', 63],
+    ['Findings from the formal review of PR #3465 (#3409), all minor or nit:', 3465],
+    ['review of PR #3469', 3469],
+  ];
+  const escapes = [
+    ['this escaped the formal review of #3469', 3469],
+    ['not caught in review of #3469', 3469],
+    ['the review of #3469 missed it', 3469],
+    ['Escaped from PR #3469. A code review of #3469 found nothing.', 3469],
+    ['review of #34690', 3469],
+    ['Found in the formal review of #3458 (pre-existing, not from this PR)', 3457],
+    ['Follow-up.\nthe review of #3469 missed it', 3469],
+  ];
+  for (const [body, pr] of followUps) assert.equal(isReviewFollowUp(body, pr), true, body);
+  for (const [body, pr] of escapes) assert.equal(isReviewFollowUp(body, pr), false, body);
 });
 
 test('2026-12-23: the row says how many escapes the owner and the fleet account filed; a review follow-up is not counted', () => {
@@ -245,20 +267,31 @@ test('2026-12-23: the row says how many escapes the owner and the fleet account 
   ]));
   assert.equal(row.figures.ownerFiled, 1);
   assert.equal(row.figures.fleetFiled, 1);
+  assert.equal(row.figures.ownerFiled + row.figures.fleetFiled + row.figures.otherFiled, row.figures.escapedFromFleet.length, 'each escape is counted once');
   assert.match(row.result, /\(#930 from PR #112, #931 from PR #112\), 1 filed by the owner, 1 by the fleet, 1 review follow-up/);
 });
 
-test('2026-12-23: an escape with no author, or another login, is counted as an escape and in neither filed count', () => {
+test('2026-12-23: an escape by no author, or by a third login, is counted once, as filed by neither', () => {
   const root = fixtureWeek();
   withTenantLogins(root);
-  const row = escapedRowOf(root, escapeGhStub([
-    { number: 933, createdAt: FILED, body: escapeFormBody(112) },
-    { number: 934, createdAt: FILED, body: escapeFormBody(112), author: { login: 'someone-else' } },
-  ]));
-  assert.equal(row.figures.escapedFromFleet.length, 2);
+  const noAuthor = escapedRowOf(root, escapeGhStub([{ number: 933, createdAt: FILED, body: escapeFormBody(112) }]));
+  assert.equal(noAuthor.figures.escapedFromFleet.length, 1);
+  assert.equal(noAuthor.figures.otherFiled, 1);
+  assert.match(noAuthor.result, /\(#933 from PR #112\), 0 filed by the owner, 0 by the fleet, 1 by neither, /);
+  const thirdLogin = escapedRowOf(root, escapeGhStub([{ number: 934, createdAt: FILED, body: escapeFormBody(112), author: { login: 'someone-else' } }]));
+  assert.equal(thirdLogin.figures.otherFiled, 1);
+  assert.match(thirdLogin.result, /\(#934 from PR #112\), 0 filed by the owner, 0 by the fleet, 1 by neither, /);
+});
+
+test('2026-12-23: a tenant whose ownerLogin and fleetIdentity are one login cannot tell its filers apart, so its escapes count as filed by neither', () => {
+  const root = fixtureWeek();
+  fs.writeFileSync(path.join(root, 'tenants', 'endzone.json'), JSON.stringify({ name: 'endzone', github: 'andydarknessb/Endzone-Empire', branchPrefix: 'fleet/', ownerLogin: 'andydarknessb', fleetIdentity: 'andydarknessb' }));
+  const row = escapedRowOf(root, escapeGhStub([{ number: 936, createdAt: FILED, body: escapeFormBody(112), author: { login: 'andydarknessb' } }]));
+  assert.equal(row.figures.escapedFromFleet.length, 1);
   assert.equal(row.figures.ownerFiled, 0);
   assert.equal(row.figures.fleetFiled, 0);
-  assert.match(row.result, /\(#933 from PR #112, #934 from PR #112\), 0 filed by the owner, 0 by the fleet, /);
+  assert.equal(row.figures.otherFiled, 1, 'counted once, in neither');
+  assert.match(row.result, /\(#936 from PR #112\), 0 filed by the owner, 0 by the fleet, 1 by neither, /);
 });
 
 test('2026-12-23: a week with no escape has no "filed by" clause', () => {
@@ -268,6 +301,7 @@ test('2026-12-23: a week with no escape has no "filed by" clause', () => {
   assert.deepEqual(row.figures.escapedFromFleet, []);
   assert.equal(row.figures.ownerFiled, 0);
   assert.equal(row.figures.fleetFiled, 0);
+  assert.equal(row.figures.otherFiled, 0);
   assert.doesNotMatch(row.result, /filed by/);
 });
 
@@ -859,7 +893,6 @@ test('#211: a corrupt triage ledger makes the Bounded authority row unknown and 
   fs.writeFileSync(path.join(root, 'state', 'triage', 'endzone.jsonl'), 'not json\n{"kind":"x"}\n');
   const card = build(root);
   assert.equal(card.rows.find((r) => r.key === 'boundedAuthority').status, 'unknown');
-
   assert.equal(card.rows.find((r) => r.key === 'throughput').status, 'good');
 });
 

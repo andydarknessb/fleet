@@ -315,13 +315,24 @@ function classifyEscape(issue) {
 
 // A bug filed from a fleet review finding (a non-blocking formal or risk finding ticketed at merge) was
 // caught by review, not escaped (ruled 2026-10-09). Only a review of the bug's own escaped-from PR counts:
-// "review of PR #<pr>" or "review of #<pr>" (fleet #469), or "PR #<pr>" and a finding id within 80 characters on one line, with no other "PR #" between. A bare artifact
-// path or finding id, or a review of a different PR that merely found the bug, does not.
+// "review of PR #<pr>", or "PR #<pr>" and a finding id within 80 characters on one line, with no other "PR #" between;
+// or "review of #<pr>" after a filing word (follow-up, finding, found) on the same line (fleet #469 ruling 4).
+// A bare artifact path or finding id, or a review of a different PR that merely found the bug, does not.
 function isReviewFollowUp(body, pr) {
   const text = String(body || '');
   if (!Number.isInteger(pr)) return false;
-  return new RegExp(`\\breview of (?:PR )?#${pr}\\b`, 'i').test(text)
-    || new RegExp(`\\bPR #${pr}\\b(?:(?!PR #)[^\\n]){0,80}\\b(?:formal|risk)-\\d{3}`, 'i').test(text);
+  return new RegExp(`\\breview of PR #${pr}\\b`, 'i').test(text)
+    || new RegExp(`\\bPR #${pr}\\b(?:(?!PR #)[^\\n]){0,80}\\b(?:formal|risk)-\\d{3}`, 'i').test(text)
+    || new RegExp(`\\b(?:follow-ups?|findings?|found)\\b[^\\n]{0,30}\\breview of #${pr}\\b`, 'i').test(text);
+}
+
+// Who filed a bug, counted once: the tenant's owner, its fleet account, or neither (another login, no author,
+// or one login for both logins, which cannot tell the two apart).
+function filedBy(login, tenant) {
+  if (!login || !tenant || (tenant.owner && tenant.owner === tenant.fleet)) return 'other';
+  if (login === tenant.owner) return 'owner';
+  if (login === tenant.fleet) return 'fleet';
+  return 'other';
 }
 
 function escapedRow(base, week, merged, settings, gh) {
@@ -333,7 +344,7 @@ function escapedRow(base, week, merged, settings, gh) {
       const listed = JSON.parse(gh(['issue', 'list', '-R', config.github, '--label', 'bug', '--state', 'all', '--search', `created:${week.monday}..${week.sunday}`, '--json', 'number,createdAt,body,comments,author', '--limit', '200']));
       for (const issue of listed) {
         const login = String(issue.author?.login || '').toLowerCase();
-        bugs.push({ tenant: name, repo: config.github, prefix: config.branchPrefix || 'fleet/', number: issue.number, body: issue.body, owner: Boolean(login) && login === logins[name]?.owner, fleet: Boolean(login) && login === logins[name]?.fleet, ...classifyEscape(issue) });
+        bugs.push({ tenant: name, repo: config.github, prefix: config.branchPrefix || 'fleet/', number: issue.number, body: issue.body, filer: filedBy(login, logins[name]), ...classifyEscape(issue) });
       }
     }
   } catch (error) {
@@ -365,11 +376,12 @@ function escapedRow(base, week, merged, settings, gh) {
   let status = 'good';
   if (escapedFromFleet.length && merged >= settings.rateMinUnits && rate > settings.escapedRate.weak) status = 'weak';
   else if (escapedFromFleet.length) status = 'watch';
-  const ownerFiled = escapeBugs.filter((bug) => bug.owner).length;
-  const fleetFiled = escapeBugs.filter((bug) => bug.fleet).length;
-  const filedClause = escapedFromFleet.length ? `, ${ownerFiled} filed by the owner, ${fleetFiled} by the fleet` : '';
+  const ownerFiled = escapeBugs.filter((bug) => bug.filer === 'owner').length;
+  const fleetFiled = escapeBugs.filter((bug) => bug.filer === 'fleet').length;
+  const otherFiled = escapeBugs.filter((bug) => bug.filer === 'other').length;
+  const filedClause = escapedFromFleet.length ? `, ${ownerFiled} filed by the owner, ${fleetFiled} by the fleet${otherFiled ? `, ${otherFiled} by neither` : ''}` : '';
   return {
-    figures: { bugs: bugs.length, escapedFromFleet, reviewFollowUps, namedNonFleet, none, unknown, fromProposal, unclassified, merged, rate, ownerFiled, fleetFiled },
+    figures: { bugs: bugs.length, escapedFromFleet, reviewFollowUps, namedNonFleet, none, unknown, fromProposal, unclassified, merged, rate, ownerFiled, fleetFiled, otherFiled },
     result: `${escapedFromFleet.length} escaped from a fleet PR${escapedFromFleet.length ? ` (${escapedFromFleet.map((e) => `#${e.issue} from PR #${e.pr}`).join(', ')})` : ''}${filedClause}, ${plural(reviewFollowUps.length, 'review follow-up')} from a fleet PR${reviewFollowUps.length ? ` (${reviewFollowUps.map((e) => `#${e.issue} from PR #${e.pr}`).join(', ')})` : ''}, ${namedNonFleet.length} named another PR, ${none.length} traced to no PR, ${unclassified} unclassified${unknown ? ` (${unknown} marked unknown)` : ''}, of ${plural(bugs.length, 'bug')} opened${rate !== null ? `; ${pct(rate)} of ${merged} merged` : ''}`,
     status,
   };
