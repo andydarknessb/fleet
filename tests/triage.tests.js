@@ -3292,3 +3292,41 @@ test('fleet #471 QA ruling 11 (e): an owner Approved seconds after the proposal,
   try { triage.verdictDoor({ root: world.root, tenant: 'endzone', issue: 40, kind: 'endorsed', fixture: world.fixture, now: NOW, env: {}, send: () => ({ ok: true }) }); } catch (error) { refusal = error; }
   assert.ok(refusal && refusal.condition === 'owner-spoke', `the owner's Approved refuses the Verdict (got ${refusal && refusal.message})`);
 });
+
+// fleet #471 (QA ruling 14): the owner's words are judged by their place in the thread, as the Verdict is (ruling 11). Here the
+// host clock runs 10 minutes ahead of GitHub: the proposed row's `at` is 10 minutes after the proposal comment's createdAt.
+const AHEAD_PROPOSAL = { id: 'proposal-40', url: proposalUrl(40), author: FLEET, body: OPEN_PROPOSAL, createdAt: '2026-09-09T23:50:00.000Z' };
+const ownerWords = (body, createdAt = '2026-09-09T23:51:00.000Z') => ({ id: `owner-${createdAt}`, url: approvalUrl(40), author: OWNER, body, createdAt });
+const aheadWorld = (extra) => finalizeWorld({ each: () => ({ comments: [AHEAD_PROPOSAL, ...extra] }) });
+const frontierOf = (world) => computeFrontier({ root: world.root, tenant: 'endzone', fixture: world.fixture, now: NOW }).eligible;
+
+test('fleet #471 QA ruling 14 (a): with the host clock ten minutes ahead, an exact Approved a minute after the proposal is finalized, and the frontier lists it as an approval', () => {
+  assert.deepEqual(aheadWorld([ownerWords('Approved')]).finalize().finalized.map((row) => row.issue), [40], 'finalize takes the owner\'s Approved');
+  const items = frontierOf(aheadWorld([ownerWords('Approved')]));
+  assert.deepEqual(items.map((item) => [item.kind, item.number]), [['approval', 40]], 'the frontier serves the Approved, not "awaiting approval"');
+});
+
+test('fleet #471 QA ruling 14 (b): the same skew with Approved with: hands the approval, with its edits, to the frontier', () => {
+  const items = frontierOf(aheadWorld([ownerWords('Approved with: tier sonnet')]));
+  assert.deepEqual(items.map((item) => [item.kind, item.number, item.withEdits]), [['approval', 40, true]]);
+});
+
+test('fleet #471 QA ruling 14 (c): the same skew with Re-propose is served as a reproposal', () => {
+  const items = frontierOf(aheadWorld([ownerWords('Re-propose: the scope changed')]));
+  assert.deepEqual(items.map((item) => [item.kind, item.number]), [['reproposal', 40]]);
+});
+
+test('fleet #471 QA ruling 14 (d): an owner Approved that sits BEFORE the current proposal in the thread is ignored, even when its createdAt is later than the row (clock behind)', () => {
+  // The thread is in GitHub's own order: the Approved was posted before the current proposal's comment, which the clock behind
+  // (the row's at) would have put before it, but the Approved's createdAt (00:00:05) is still later than the row's (00:00:00).
+  const world = finalizeWorld({ each: () => ({ comments: [ownerWords('Approved', '2026-09-10T00:00:05.000Z'), { ...AHEAD_PROPOSAL, createdAt: '2026-09-10T00:00:10.000Z' }] }) });
+  assert.deepEqual(world.finalize().finalized, [], 'an older Approved finalizes nothing');
+  assert.deepEqual(frontierOf(world).filter((item) => item.kind === 'approval'), [], 'and the frontier serves no approval from it');
+});
+
+test('fleet #471 QA ruling 14 (e): a proposal comment missing from the thread falls back to the time rule for the owner\'s words', () => {
+  const after = finalizeWorld({ each: () => ({ comments: [ownerWords('Approved', '2026-09-10T00:00:30.000Z')] }) });
+  assert.deepEqual(frontierOf(after).map((item) => [item.kind, item.number]), [['approval', 40]], 'an Approved newer than the row counts');
+  const before = finalizeWorld({ each: () => ({ comments: [ownerWords('Approved', '2026-09-09T23:59:00.000Z')] }) });
+  assert.deepEqual(frontierOf(before).filter((item) => item.kind === 'approval'), [], 'an Approved older than the row does not');
+});

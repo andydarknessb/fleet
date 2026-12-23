@@ -5,7 +5,8 @@
 #      - Edit/Write/NotebookEdit/MultiEdit only under: the tenant repo's docs/adr/ and
 #        CONTEXT.md or GLOSSARY.md (also inside .claude/worktrees/<x>/ for a docs PR), the fleet's
 #        docs/adr/ and CONTEXT.md, its own status file state/status/pe-<tenant>.md,
-#        the user's ~/.claude (memory, plans) and the temp directory. The triage
+#        its memory and plans (~/.claude/agent-memory, ~/.claude/plans, ~/.claude/projects/<p>/memory; never the rest of
+#        ~/.claude, which holds the role files and the user's settings) and the temp directory. The triage
 #        ledger is NOT writable here: it is written only through node bin/triage.js,
 #        whose doors check what they record (rule 2b below).
 #      - Bash/PowerShell: no bare test suite (npm test / npx jest / node --test with no
@@ -19,12 +20,17 @@
 #        Everything else through gh is refused: a close, a merge, a review, any other
 #        api write, a GraphQL mutation.
 #      - git push only to its docs/ branch, named on the command line (Get-SeatPushRefusal).
-#      - A command line inside another interpreter (bash -c, powershell -Command, cmd /c,
-#        eval, iex) is read as units of its own, in every role; one the guard cannot
-#        read is refused to the seat, and so is Start-Process.
-#        A shell fed from stdin or a heredoc (| bash, bash <<EOF) is refused to the seat.
-#        ACCEPTED RESIDUE: a script file the seat runs, a body file rewritten in the same
-#        call that posts it and a redirect into a product file are not read here; Edit/Write are.
+#      - No shell (bash, sh, cmd, powershell, pwsh, eval, iex, Start-Process, a sourced or
+#        dot-run command): the seat fails closed, so nothing reaches gh or git through a
+#        spelling the guard does not follow. gh or git push as an ARGUMENT of another
+#        command is refused, as a word (find -exec gh) or inside a string (awk, sed, a
+#        one-liner). Inline node or python code that names child_process or subprocess
+#        is refused. A gh api flag the guard does not read is refused.
+#        In every OTHER role a command line inside another interpreter is read as units
+#        of its own (best effort), so rule 2 sees a comment posted through one.
+#        ACCEPTED RESIDUE: a script file the seat runs with node, a body file rewritten in
+#        the same call that posts it and a redirect into a product file are not read
+#        here; Edit/Write are.
 #      - No Supabase or Netlify-writing MCP tool.
 #   1b. role arbiter (ADR 0017 as amended 2026-12-23, fleet #471: the one triage seat, the
 #      Principal retired): rule set 1 as it stands, with its own status file
@@ -402,7 +408,10 @@ function Get-SeatGhRefusal {
   if ($sub -cin @('search', 'browse', 'help', 'version', 'status', '--version', '--help')) { return '' }
   $reads = @{ issue = @('view', 'list', 'status'); pr = @('view', 'list', 'diff', 'checks', 'status'); repo = @('view', 'list'); label = @('list'); release = @('view', 'list'); run = @('view', 'list'); workflow = @('view', 'list'); auth = @('status') }
   if ($reads.ContainsKey($sub) -and $verb -cin $reads[$sub]) { return '' }
-  if (($sub -ceq 'issue' -or $sub -ceq 'pr') -and $verb -ceq 'comment') { return '' }   # the body is rule set 2's
+  if (($sub -ceq 'issue' -or $sub -ceq 'pr') -and $verb -ceq 'comment') {   # the body is rule set 2's
+    foreach ($aw in $ArgList) { if ($aw.Text -cmatch '^--delete-last') { return 'deleting a comment (--delete-last)' } }
+    return ''
+  }
   if ($sub -ceq 'pr' -and $verb -ceq 'create') { return '' }                            # its docs PR
   if ($sub -ceq 'issue' -and $verb -ceq 'edit') {
     for ($x = $VerbAt + 1; $x -lt $ArgList.Count; $x++) {
@@ -426,16 +435,19 @@ function Get-SeatGhRefusal {
       }
       if ($tx -cmatch '^(?:--method=|-X=?)(.+)$') { if (-not $aw.Inspectable) { return 'a gh api call whose method this guard cannot read' }; $method = $Matches[1]; continue }
       if ($tx -cmatch '^(-f|-F|--field|--raw-field|--input)$') { $hasFields = $true; $x++; continue }
-      if ($tx -cmatch '^(-f|-F|--field=|--raw-field=|--input=)') { $hasFields = $true; continue }
+      if ($tx -cmatch '^(-f|-F).|^(--field|--raw-field|--input)=') { $hasFields = $true; continue }
       if ($tx -cmatch '^(-H|-q|-t|-p|--header|--jq|--template|--hostname|--cache|--preview)$') { $x++; continue }
-      if ($tx -match '^-') { continue }
+      if ($tx -cmatch '^(-H|-q|-t|-p).|^(--header|--jq|--template|--hostname|--cache|--preview)=') { continue }
+      if ($tx -cmatch '^(-i|--include|--paginate|--slurp|--silent|--verbose)$') { continue }
+      # Closed by default: a grouped or unknown flag (-iXDELETE, -iH <value>) would hide a method or an endpoint.
+      if ($tx -match '^-') { return "a gh api flag this guard does not read ('$tx'; write each flag on its own)" }
       if ($null -eq $endpoint) { $endpoint = $aw }
     }
     if ($null -ne $endpoint -and $endpoint.Inspectable -and $endpoint.Text -ceq 'graphql') {
       $query = $null
       foreach ($f in (Get-ApiFields $ArgList 1)) {
         if ($f.InputFlag) { return 'a GraphQL call whose body this guard cannot read (--input)' }
-        if ($f.Name -ceq 'query') { $query = $f }
+        if ($f.Name -ceq 'query') { if ($null -ne $query) { return 'a GraphQL call with more than one query field' }; $query = $f }
       }
       if ($null -eq $query -or -not $query.Word.Inspectable) { return 'a GraphQL call whose query this guard cannot read (pass it single-quoted, with -F for its variables)' }
       $text = "$($query.Value)"
@@ -569,26 +581,46 @@ if ($tool -in @('Bash', 'PowerShell')) {
         while ($j -lt $w.Count -and $w[$j].Text -match '^-') { $j++ }
         continue
       }
-      # fleet #471: a command line carried inside another interpreter (bash -lc "...", powershell -Command "...",
-      # cmd /c "...", eval "...", iex "...") is read as units of its own, as env -S is, in every role. One this
-      # guard cannot read (a variable in it, an encoded command) is refused to the triage seat only.
-      $nested = $null; $nestedTool = $tool; $nestedHit = $false; $stdinShell = $false
+      # fleet #471, rule set 1 (the triage seat; it fails closed): the seat runs no shell and no other command
+      # interpreter, so nothing reaches gh or git through a spelling this guard does not follow. In a week of real
+      # seat sessions the only such calls were three PowerShell sleeps. Inline node code (its JSON handling) passes
+      # unless it can start a process.
+      if ($seatRole) {
+        if ($tx -ceq '.' -or $nm -match '^(bash|sh|zsh|dash|ksh|fish|cmd|pwsh|powershell|eval|iex|Invoke-Expression|Start-Process|saps|start|source)$') {
+          $reason = "running a shell or another interpreter ($nm) is outside $seat's boundary: this guard reads the command line it is given, so run the command itself (to wait, use sleep <seconds>) $cite"
+          break
+        }
+        if ($nm -match '^(node|nodejs|bun|deno|python[\d.]*|py)$') {
+          for ($q = $j + 1; $q -lt $w.Count; $q++) {
+            if ($w[$q].Text -match 'child_process|process\.binding|process\.dlopen|subprocess|os\.system|os\.popen|os\.exec') { $reason = "inline code that can start another process (child_process, subprocess) is outside $seat's boundary: run the command itself $cite" }
+          }
+          # no break: the net below still reads the code's text
+        }
+        if ($nm -eq 'git') {
+          $pushWhy = Get-SeatPushRefusal $w $j
+          if ($pushWhy) { $reason = "$pushWhy is outside $seat's boundary: it pushes its docs/ branch and nothing else (git push -u origin docs/<slug>), and opens docs PRs only $cite" }
+          break
+        }
+      }
+      # Every other role: a command line carried inside another interpreter (bash -lc "...", powershell -Command "...",
+      # cmd /c "...", eval "...", iex "...") is read as units of its own, as env -S is, so rule set 2 sees a comment
+      # posted through one. Best effort: a spelling this does not follow is left to the other rules, as before #471.
+      $nested = $null; $nestedTool = $tool; $nestedHit = $false
       if ($nm -match '^(bash|sh|zsh|dash)$') {
-        $nestedHit = $true; $nestedTool = 'Bash'; $stdinShell = $true   # no -c and no script file: it reads stdin (a pipe, a heredoc)
+        $nestedHit = $true; $nestedTool = 'Bash'
         for ($q = $j + 1; $q -lt $w.Count; $q++) {
-          if ($w[$q].Text -cmatch '^-[A-Za-z]*c[A-Za-z]*$') { $stdinShell = $false; if (($q + 1) -lt $w.Count) { $nested = @($w[$q + 1]) }; break }
-          if ($w[$q].Text -match '^\d*[<>]') { break }
-          if ($w[$q].Text -notmatch '^-') { $stdinShell = $false; break }   # a script file: accepted residue
+          if ($w[$q].Text -cmatch '^-[A-Za-z]*c[A-Za-z]*$') { if (($q + 1) -lt $w.Count) { $nested = @($w[$q + 1]) }; break }
+          if ($w[$q].Text -notmatch '^-') { break }
         }
       } elseif ($nm -match '^(pwsh|powershell)$') {
-        $nestedHit = $true; $nestedTool = 'PowerShell'; $stdinShell = $true
+        $nestedHit = $true; $nestedTool = 'PowerShell'
         for ($q = $j + 1; $q -lt $w.Count; $q++) {
           $ot = $w[$q].Text
-          if ($ot -match '^-(e|ec|en\w*)$') { $stdinShell = $false; $nested = @([pscustomobject]@{ Text = ''; Inspectable = $false }); break }   # -EncodedCommand, any spelling
-          if ($ot -match '^-(f|fi|fil|file)$') { $stdinShell = $false; break }                                                                  # a script file: accepted residue
+          if ($ot -match '^-(e|ec|en\w*)$') { break }                                                                     # -EncodedCommand: unreadable
+          if ($ot -match '^-(f|fi|fil|file)$') { break }                                                                  # a script file
           if ($ot -match '^-(ex\w*|ep|w\w*|o\w*|i\w*|config\w*|v\w*|psc\w*|settings\w*|custom\w*)$') { $q++; continue }   # options that take a value
           if ($ot -match '^-(c|co\w*)$') { $q++ } elseif ($ot -match '^-') { continue }                                   # -Command, else a switch
-          if ($q -lt $w.Count -and $w[$q].Text -cne '-') { $stdinShell = $false; $nested = @($w[$q..($w.Count - 1)]) }   # the command line (also the positional form); -Command - reads stdin
+          if ($q -lt $w.Count) { $nested = @($w[$q..($w.Count - 1)]) }                                                    # the command line (also the positional form)
           break
         }
       } elseif ($nm -match '^(eval|iex|Invoke-Expression)$') {
@@ -600,30 +632,37 @@ if ($tool -in @('Bash', 'PowerShell')) {
         if ($j -lt $w.Count -and $w[$j].Text -match '\s') { $nestedHit = $true; $nestedTool = 'Bash'; $nested = @($w[$j]) } else { continue }   # cmd /c gh ...: the words that follow are the command
       }
       if ($nestedHit) {
-        if ($null -ne $nested) {
-          if (@($nested | Where-Object { -not $_.Inspectable }).Count -eq 0) {
-            foreach ($su in (Read-ShellUnits ((@($nested | ForEach-Object { $_.Text })) -join ' ') $nestedTool)) { [void]$units.Add($su) }
-          } elseif ($seatRole) {
-            $reason = "a command line inside another interpreter ($nm) that this guard cannot read (a variable, a substitution or an encoded command) is outside $seat's boundary: run the command itself, one call per command $cite"
-          }
+        if ($null -ne $nested -and @($nested | Where-Object { -not $_.Inspectable }).Count -eq 0) {
+          foreach ($su in (Read-ShellUnits ((@($nested | ForEach-Object { $_.Text })) -join ' ') $nestedTool)) { [void]$units.Add($su) }
         }
-        if (-not $reason -and $stdinShell -and $seatRole) { $reason = "a shell that reads its commands from stdin or a heredoc ($nm) is outside $seat's boundary: this guard cannot read them, so run the command itself $cite" }
         break
-      }
-      if ($seatRole) {
-        if ($nm -match '^(Start-Process|saps|start)$') { $reason = "starting another process ($nm) is outside $seat's boundary: this guard reads the command line it is given, so run the command itself $cite"; break }
-        if ($nm -eq 'git') {
-          $pushWhy = Get-SeatPushRefusal $w $j
-          if ($pushWhy) { $reason = "$pushWhy is outside $seat's boundary: it pushes its docs/ branch and nothing else (git push -u origin docs/<slug>), and opens docs PRs only $cite" }
-          break
-        }
       }
       if ($nm -eq 'gh') { $g = $j }
       break
     }
-    if ($g -lt 0) { continue }
+    if ($g -lt 0) {
+      # The seat's net (it fails closed on the text, as the flat rules it replaced did): gh, or git push, as an
+      # ARGUMENT of some other command is refused, whether it is a word of its own (find -exec gh, stdbuf gh, a
+      # wrapper this loop does not know) or sits inside a string (awk 'system("gh ...")', sed's e, a one-liner).
+      # The allowlist above reads gh only as the command. gh's own arguments are not read here, so a comment body
+      # may quote a command. Over-refusal is accepted: echo "run gh issue view" is refused too.
+      if ($seatRole -and -not $reason) {
+        $sawGit = $false
+        for ($q = $j + 1; $q -lt $w.Count; $q++) {
+          $wt = $w[$q].Text
+          $an = ($wt -replace '^.*[\\/]', '') -replace '\.exe$', ''
+          if ($an -eq 'gh' -or $wt -match '(^|[^\w.-])gh(\.exe)?["'']?\s+[A-Za-z]') { $reason = "a gh command passed as an argument of another command is outside $seat's boundary: this guard reads gh only as the command itself, so run gh directly (text for a comment goes in a file, written with the Write tool and passed with --body-file) $cite"; break }
+          if ($an -eq 'git') { $sawGit = $true }
+          if (($sawGit -and $an -eq 'push') -or $wt -match '(^|[^\w.-])git(\.exe)?\b[^|;&]{0,80}\bpush\b') { $reason = "git push passed as an argument of another command is outside $seat's boundary: run git push itself, to a docs/ branch $cite"; break }
+        }
+      }
+      continue
+    }
     $args_ = @()
     if (($g + 1) -lt $w.Count) { $args_ = @($w[($g + 1)..($w.Count - 1)]) }
+    # gh accepts -R/--repo before the subcommand too (gh -R o/r issue comment ...): read past it, in every role (fleet #471).
+    while ($args_.Count -gt 0 -and $args_[0].Text -cmatch '^(-R|--repo)$') { $args_ = if ($args_.Count -gt 2) { @($args_[2..($args_.Count - 1)]) } else { @() } }
+    while ($args_.Count -gt 0 -and $args_[0].Text -cmatch '^(--repo=|-R.)') { $args_ = if ($args_.Count -gt 1) { @($args_[1..($args_.Count - 1)]) } else { @() } }
     if ($args_.Count -eq 0) { continue }
     if ($tool -eq 'PowerShell') {
       foreach ($aw in $args_) { if ($aw.Text -ceq '--%') { $reason = Get-UninspectableReason 'a PowerShell stop-parsing (--%) argument list'; break } }
@@ -833,7 +872,8 @@ if (-not $reason -and $role -in @('principal', 'arbiter')) {
   $insideRules += "^$(Escape-Rx $homeN)/context\.md$"
   if ($tenant) { $insideRules += "^$(Escape-Rx $homeN)/state/status/$statusPrefix-$(Escape-Rx $tenant.ToLowerInvariant())\.md$" }
   $outsideRules = @()
-  if ($profileN) { $outsideRules += "^$(Escape-Rx $profileN)/\.claude/" }
+  # Its memory and plans only. ~/.claude as a whole also holds agents/ (a junction to the fleet's role files), settings.json and CLAUDE.md.
+  if ($profileN) { $outsideRules += "^$(Escape-Rx $profileN)/\.claude/(agent-memory/|plans/|projects/[^/]+/memory/)" }
   if ($tempN) { $outsideRules += "^$(Escape-Rx $tempN)/" }
 
   if ($tool -in @('Edit', 'Write', 'NotebookEdit', 'MultiEdit')) {
@@ -842,7 +882,7 @@ if (-not $reason -and $role -in @('principal', 'arbiter')) {
     $inside = ($repoN -and $targetN.StartsWith("$repoN/")) -or $targetN.StartsWith("$homeN/")
     $ok = $false
     # Its own memory first (user-scope, ~/.claude): never inside a repo or the fleet by layout.
-    if ($profileN -and $targetN -match "^$(Escape-Rx $profileN)/\.claude/") { $ok = $true }
+    if ($profileN -and $targetN -match "^$(Escape-Rx $profileN)/\.claude/(agent-memory/|plans/|projects/[^/]+/memory/)") { $ok = $true }
     $allowed = if ($inside) { $insideRules } else { $outsideRules }
     foreach ($rx in $allowed) { if ($ok) { break }; if ($targetN -match $rx) { $ok = $true; break } }
     if (-not $ok) {
