@@ -9,6 +9,8 @@ function Write-Utf8 { param([string]$Path, [string]$Text) [IO.File]::WriteAllTex
 function Get-StateSnapshot { @(Get-ChildItem -LiteralPath "$testRoot\state" -Recurse -File | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" } | Sort-Object) }
 
 $sourceRoot = Split-Path -Parent $PSScriptRoot
+# fleet #477: the default ids come from config/models.json, never from a literal in this suite.
+$modelIndex = Get-Content "$sourceRoot\config\models.json" -Raw -Encoding UTF8 | ConvertFrom-Json
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("fleet-launch-settings-test-" + [guid]::NewGuid().ToString('N'))
 $oldPath = $env:PATH
 $oldProfile = $env:USERPROFILE
@@ -28,6 +30,7 @@ try {
   foreach ($f in '_common.ps1','launch.ps1','identity.js') { [IO.File]::Copy("$sourceRoot\bin\$f", "$testRoot\bin\$f") }
   [IO.File]::Copy("$sourceRoot\hooks\session-start.ps1", "$testRoot\hooks\session-start.ps1")
   [IO.File]::Copy("$sourceRoot\config\cycle.json", "$testRoot\config\cycle.json")
+  [IO.File]::Copy("$sourceRoot\config\models.json", "$testRoot\config\models.json")
   [IO.File]::Copy("$sourceRoot\config\permissions-allowlist.json", "$testRoot\config\permissions-allowlist.json")
   Write-Utf8 "$testRoot\agents\project-lead.md" "---`nname: project-lead`nmodel: sonnet`neffort: low`n---`nRole body for project-lead."
   # Fleet #350: the IC role file names Haiku 5.5 at xhigh, the effort the planner defaults to.
@@ -347,7 +350,8 @@ exit $LASTEXITCODE
   # nor is refused by the cap.
   $rp = Run-Launch @('-Role', 'principal', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'Propose triage.', '-DryRun')
   Assert-True ($rp.dryRun -eq $true) "a principal dry run must pass the gates (got: $rp)"
-  Assert-True ("$($rp.command)" -match '--model claude-sonnet-5-6 ') 'a principal with no -Model must run the pinned Sonnet 5.6 id (owner ruling 2026-12-23, fleet #476)'
+  $wantSonnet = "--model $($modelIndex.sonnet) "
+Assert-True ("$($rp.command)".Contains($wantSonnet)) 'a principal with no -Model must run the sonnet id in config/models.json (fleet #477)'
   Assert-True ("$($rp.command)" -match '--effort high') 'a principal must run at the role file effort'
   Assert-True ($rp.budget.ceiling -eq 30000) 'the principal ceiling must come from config/cycle.json'
   $denyP = @((Get-Content "$testRoot\state\sessions\pe-test.settings.dry-run.json" -Raw | ConvertFrom-Json).permissions.deny)
@@ -359,7 +363,8 @@ exit $LASTEXITCODE
   # effort xhigh, with its own first-turn ceiling; it is named by scheme and needs a tenant.
   $rar = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'Decide triage.', '-DryRun')
   Assert-True ($rar.dryRun -eq $true) "an arbiter dry run must pass the gates (got: $rar)"
-  Assert-True ("$($rar.command)" -match '--model claude-opus-5-6 ') 'an arbiter with no -Model must run the pinned Opus 5.6 id (owner ruling 2026-12-23, fleet #476)'
+  $wantOpus = "--model $($modelIndex.opus) "
+Assert-True ("$($rar.command)".Contains($wantOpus)) 'an arbiter with no -Model must run the opus id in config/models.json (fleet #477)'
   Assert-True ("$($rar.command)" -match '--effort xhigh') 'an arbiter must run at the role file effort'
   Assert-True ($rar.budget.ceiling -eq 30000) 'the arbiter ceiling must come from config/cycle.json'
   Run-Launch @('-Role', 'arbiter', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-DryRun') | Out-Null
@@ -367,7 +372,7 @@ exit $LASTEXITCODE
   Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Parent', 'dispatcher', '-Prompt', 'x', '-DryRun') | Out-Null
   Assert-True ($script:lastExit -eq 4) 'an arbiter without -Tenant must be refused as a usage error'
   $rpl = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-DryRun')
-  Assert-True ("$($rpl.command)" -match '--model claude-sonnet-5-6 ') 'a project lead with no -Model must run the pinned Sonnet 5.6 id (owner ruling 2026-12-23, fleet #476)'
+  Assert-True ("$($rpl.command)".Contains($wantSonnet)) 'a project lead with no -Model must run the sonnet id in config/models.json (fleet #477)'
   # fleet #392: every launch records a reason. The dry run names the one it was given; a launch given none is a human's, so manual.
   $rrd = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-DryRun')
   Assert-True ($rrd.launchReason -eq 'manual') "a launch with no -Reason must record manual in its output (got: $rrd)"
@@ -446,6 +451,45 @@ exit $LASTEXITCODE
   $rhr = Run-Launch @('-Role', 'ic', '-Name', 'ic-999', '-Tenant', 'test', '-Parent', 'pl-test', '-Issue', '999', '-Prompt', 'Do the thing.', '-DryRun')
   Assert-True ($rhr.effort -eq 'xhigh' -and "$($rhr.command)" -match '--effort xhigh ') "an IC must ignore roleEffort and run the role file effort xhigh (got: $($rhr.command))"
   Write-Utf8 $tenantFile $tenantOriginal
+
+  # fleet #477: an index rewritten to invented ids is what a default launch takes; the five explicit -Model tokens still pin their own ids.
+  # The roster is emptied first: the lead launched above would be a duplicate.
+  Write-Utf8 "$testRoot\mock-agents.json" '[]'
+  Write-Utf8 "$testRoot\state\roster.json" '{"sessions":[]}'
+  Write-Utf8 "$testRoot\config\models.json" '{"opus":"claude-opus-9-1","sonnet":"claude-sonnet-9-2"}'
+  $a9 = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-DryRun')
+  Assert-True ("$($a9.command)".Contains('--model claude-opus-9-1 ') -and $a9.model -eq 'opus-9.1') "(a) an arbiter with no -Model runs the index's opus id, token opus-9.1 (got: $a9)"
+  $p9 = Run-Launch @('-Role', 'principal', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'p', '-DryRun')
+  Assert-True ("$($p9.command)".Contains('--model claude-sonnet-9-2 ') -and $p9.model -eq 'sonnet-9.2') "(a) a principal with no -Model runs the index's sonnet id, token sonnet-9.2 (got: $p9)"
+  $l9 = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-DryRun')
+  Assert-True ("$($l9.command)".Contains('--model claude-sonnet-9-2 ') -and $l9.model -eq 'sonnet-9.2') "(a) a project lead with no -Model runs the index's sonnet id, token sonnet-9.2 (got: $l9)"
+  $x1 = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-Model', 'opus-5.6', '-DryRun')
+  Assert-True ("$($x1.command)".Contains('--model claude-opus-5-6 ')) "(a) -Model opus-5.6 still pins claude-opus-5-6 under the rewritten index (got: $x1)"
+  $x2 = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-Model', 'sonnet-5.6', '-DryRun')
+  Assert-True ("$($x2.command)".Contains('--model claude-sonnet-5-6 ')) "(a) -Model sonnet-5.6 still pins claude-sonnet-5-6 under the rewritten index (got: $x2)"
+  $x3 = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-Model', 'opus-5.5', '-DryRun')
+  Assert-True ("$($x3.command)".Contains('--model claude-opus-5-5 ')) "(a) -Model opus-5.5 still pins claude-opus-5-5 under the rewritten index (got: $x3)"
+  $x4 = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-Model', 'sonnet-5.5', '-DryRun')
+  Assert-True ("$($x4.command)".Contains('--model claude-sonnet-5-5 ')) "(a) -Model sonnet-5.5 still pins claude-sonnet-5-5 under the rewritten index (got: $x4)"
+  $x5 = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-Model', 'opus', '-DryRun')
+  Assert-True ("$($x5.command)".Contains('--model claude-opus-4-8 ')) "(a) -Model opus still pins claude-opus-4-8 under the rewritten index (got: $x5)"
+
+  # (b) the fallback: an index that is missing, not JSON, or whose values are not exact ids of their family leaves a default launch on
+  # the model: line of its role file, which mirrors the index. The fixture role files carry ids told apart from the index's.
+  Write-Utf8 "$testRoot\agents\arbiter.md" ((Get-Content "$testRoot\agents\arbiter.md" -Raw).Replace('claude-opus-5-5', 'claude-opus-8-1'))
+  Write-Utf8 "$testRoot\agents\project-lead.md" ((Get-Content "$testRoot\agents\project-lead.md" -Raw).Replace('model: sonnet', 'model: claude-sonnet-8-2'))
+  Write-Utf8 "$testRoot\agents\principal.md" ((Get-Content "$testRoot\agents\principal.md" -Raw).Replace('model: sonnet-5.5', 'model: claude-sonnet-8-2'))
+  foreach ($state in @('missing', 'not json', 'wrong families')) {
+    if ($state -eq 'missing') { Remove-Item "$testRoot\config\models.json" -ErrorAction SilentlyContinue }
+    elseif ($state -eq 'not json') { Write-Utf8 "$testRoot\config\models.json" 'not json' }
+    else { Write-Utf8 "$testRoot\config\models.json" '{"opus":"opus","sonnet":"claude-opus-5-6"}' }
+    $fa = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-DryRun')
+    $fl = Run-Launch @('-Role', 'project-lead', '-Name', 'pl-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'lead', '-DryRun')
+    $fp = Run-Launch @('-Role', 'principal', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'p', '-DryRun')
+    Assert-True ("$($fa.command)".Contains('--model claude-opus-8-1 ') -and $fa.model -eq 'opus-8.1') "(b) $state index: an arbiter falls back to its role file's model: line (got: $fa)"
+    Assert-True ("$($fl.command)".Contains('--model claude-sonnet-8-2 ')) "(b) $state index: a project lead falls back to its role file's model: line (got: $fl)"
+    Assert-True ("$($fp.command)".Contains('--model claude-sonnet-8-2 ')) "(b) $state index: a principal falls back to its role file's model: line (got: $fp)"
+  }
 
   Write-Output 'launch settings tests passed'
 } finally {

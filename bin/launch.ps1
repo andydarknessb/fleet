@@ -553,7 +553,7 @@ try {
   # the resolved pin reads as a hand-set -Model to sentinel-check, which would hold the session to that pin after a pin change.
   $requestedModel = $Model
   $launchModel = Resolve-LaunchModel -Role $Role -Model $Model
-  $Model = $launchModel.token
+  $modelToken = $launchModel.token   # fleet #477: a default token from the index can sit outside the ValidateSet of $Model, which would throw here
   $modelArgs = @()
   if ($launchModel.id) { $modelArgs = @('--model', $launchModel.id) }
 
@@ -615,7 +615,7 @@ try {
   }
 
   if ($DryRun) {
-    Write-Output (@{ launched = $false; dryRun = $true; launchReason = $Reason; name = $Name; role = $Role; tenant = $Tenant; parent = $Parent; model = $Model; permissions = $Permissions; allowRules = $allowRuleCount; effort = $effort; cwd = $cwd; settings = $settingsWritePath; prompt = $Prompt; budget = $budget; liveFleet = $liveFleet.Count; cap = $static.cap; command = "claude --bg --name $Name --agent $Role $($modelArgs -join ' ') $($effortArgs -join ' ') --settings $settingsPath --no-chrome <prompt>".Replace('  ', ' ') } | ConvertTo-Json -Compress -Depth 6)
+    Write-Output (@{ launched = $false; dryRun = $true; launchReason = $Reason; name = $Name; role = $Role; tenant = $Tenant; parent = $Parent; model = $modelToken; permissions = $Permissions; allowRules = $allowRuleCount; effort = $effort; cwd = $cwd; settings = $settingsWritePath; prompt = $Prompt; budget = $budget; liveFleet = $liveFleet.Count; cap = $static.cap; command = "claude --bg --name $Name --agent $Role $($modelArgs -join ' ') $($effortArgs -join ' ') --settings $settingsPath --no-chrome <prompt>".Replace('  ', ' ') } | ConvertTo-Json -Compress -Depth 6)
     exit 0
   }
 

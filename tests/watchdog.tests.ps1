@@ -42,7 +42,7 @@ function New-StormRows { param([string]$Name, [datetime]$FirstFail)
 }
 
 try {
-  foreach ($dir in 'bin','tenants','state','state/heartbeats','state/sentinel','state/skip','state/watchdog','state/escalations','state/work','state/watch','profile/.claude/jobs/job-ic-901-2','repo','mock-bin') {
+  foreach ($dir in 'bin','config','tenants','state','state/heartbeats','state/sentinel','state/skip','state/watchdog','state/escalations','state/work','state/watch','profile/.claude/jobs/job-ic-901-2','repo','mock-bin') {
     [IO.Directory]::CreateDirectory((Join-Path $testRoot $dir)) | Out-Null
   }
   # fleet #136: these cases carry active Work records and no PR watcher, which the
@@ -51,6 +51,9 @@ try {
   [IO.Directory]::CreateDirectory("$testRoot\state\flags") | Out-Null
   Write-Utf8 "$testRoot\state\flags\pr-watch-off" 'fleet #136: no PR watcher in this fixture'
   foreach ($f in '_common.ps1','sentinel-check.ps1','watchdog.ps1','identity.js') { [IO.File]::Copy("$sourceRoot\bin\$f", "$testRoot\bin\$f") }
+  [IO.File]::Copy("$sourceRoot\config\models.json", "$testRoot\config\models.json")
+  # fleet #477: the default sonnet id comes from the index, not a literal.
+  $sonnetId = (Get-Content "$sourceRoot\config\models.json" -Raw -Encoding UTF8 | ConvertFrom-Json).sonnet
 
   Write-Utf8 "$testRoot\roster.json" '{"cap":6,"sessions":[{"name":"dispatcher","role":"dispatcher","parent":"cory"},{"name":"sentinel","role":"sentinel","parent":"dispatcher"},{"name":"pl-test","role":"project-lead","parent":"dispatcher","tenant":"test"}]}'
   Write-Utf8 "$testRoot\state\roster.json" '{"sessions":[]}'
@@ -1464,7 +1467,7 @@ if ("$n" -eq "$env:MOCK_AGENTS_FAIL_AT") { [Console]::Error.WriteLine('mock agen
   # whose frozen flags are current; give these statics that standing (restored after h14).
   $savedLiveRoster121 = Get-Content "$testRoot\state\roster.json" -Raw
   $savedJobStates121 = @{}
-  foreach ($pair in @(@('job-d', 'dispatcher', 'dispatcher', @()), @('job-p', 'pl-test', 'project-lead', @('--model', 'claude-sonnet-5-6')), @('job-pe2', 'pl-extra', 'project-lead', @('--model', 'claude-sonnet-5-6')))) {
+  foreach ($pair in @(@('job-d', 'dispatcher', 'dispatcher', @()), @('job-p', 'pl-test', 'project-lead', @('--model', $sonnetId)), @('job-pe2', 'pl-extra', 'project-lead', @('--model', $sonnetId)))) {
     $jobDir = "$testRoot\profile\.claude\jobs\$($pair[0])"
     [IO.Directory]::CreateDirectory($jobDir) | Out-Null
     $savedJobStates121[$pair[0]] = if (Test-Path "$jobDir\state.json") { Get-Content "$jobDir\state.json" -Raw } else { $null }
