@@ -1,5 +1,6 @@
 {
-  "$comment": "The fleet's default model id per family (owner ruling 2026-12-23, fleet #477). Resolve-LaunchModel in bin/_common.ps1 reads it for a launch with no -Model: the arbiter takes opus, the project lead and the principal take sonnet. `node bin/models.js sync` writes it into the model: line of each agents/*.md of that family, and a test fails when a role file disagrees. Exact ids only. Haiku is not here: its pin is $script:IcHaikuPin in bin/_common.ps1.",
+  "$comment": "The fleet's default model id per family (owner ruling 2026-12-23, fleet #477). Resolve-LaunchModel in bin/_common.ps1 reads it for a launch with no -Model: the arbiter takes opus, the project lead and the principal take sonnet. `node bin/models.js sync` rewrites a role file's exact id to the index's id for that id's family. tests/models.tests.js pins each of the five role files (arbiter opus; project lead, principal, code-reviewer and qa-reviewer sonnet) to its family's id. Exact ids only. Haiku is not here: its pin is $script:IcHaikuPin in bin/_common.ps1. The empty line between the two ids lets two bump pull requests merge without a conflict; keep it.",
   "opus": "claude-opus-5-6",
+
   "sonnet": "claude-sonnet-5-6"
 }
