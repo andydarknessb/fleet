@@ -263,6 +263,9 @@ exit 0
   # A4: the same hand-set opus-5.5 row, relaunched for another reason (its frozen effort is stale): the relaunch carries -Model opus-5.5.
   $a4 = Run-Static 'ar-test' 'arbiter' 'opus-5.5' @('--name', 'ar-test', '--agent', 'arbiter', '--settings', 'x', '--model', 'claude-opus-5-5', '--effort', 'high')
   Assert-True (($a4.calls -contains 'launch ar-test|opus-5.5') -and -not ($a4.calls -contains 'claude respawn job-s')) "A4 (fleet #476): a relaunch of a row recorded opus-5.5 keeps -Model opus-5.5 (calls: $($a4.calls -join '; '))"
+  # A5 (fleet #476): an Arbiter row that records sonnet-5.6, a hand-set model that is not the Arbiter's default, is kept and carried into a relaunch as -Model.
+  $a5 = Run-Static 'ar-test' 'arbiter' 'sonnet-5.6' @('--name', 'ar-test', '--agent', 'arbiter', '--settings', 'x', '--model', 'claude-sonnet-5-6', '--effort', 'high')
+  Assert-True (($a5.calls -contains 'claude stop job-s') -and ($a5.calls -contains 'launch ar-test|sonnet-5.6') -and -not ($a5.calls -contains 'claude respawn job-s')) "A5 (fleet #476): a relaunch of an arbiter row recording sonnet-5.6 keeps -Model sonnet-5.6 (calls: $($a5.calls -join '; '))"
   # L1: a project lead on the old Sonnet 5.5 default, no recorded model: stopped and relaunched on Sonnet 5.6.
   $l1 = Run-Static 'pl-test' 'project-lead' '' @('--name', 'pl-test', '--agent', 'project-lead', '--settings', 'x', '--model', 'claude-sonnet-5-5', '--effort', 'high')
   $rl1 = @($l1.report.respawned | Where-Object { $_.name -eq 'pl-test' })[0]
