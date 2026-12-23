@@ -243,6 +243,8 @@ test('2026-12-23: a PR-less review citation is a follow-up only when a filing wo
     ['Found in the formal review of #63 (state/reviews/statelite_issue-63/formal-001.json), all minor', 63],
     ['Findings from the formal review of PR #3465 (#3409), all minor or nit:', 3465],
     ['review of PR #3469', 3469],
+    ['Found in review of #3469', 3469],
+    ['Findings from the formal review of #3469', 3469],
   ];
   const escapes = [
     ['this escaped the formal review of #3469', 3469],
@@ -252,6 +254,17 @@ test('2026-12-23: a PR-less review citation is a follow-up only when a filing wo
     ['review of #34690', 3469],
     ['Found in the formal review of #3458 (pre-existing, not from this PR)', 3457],
     ['Follow-up.\nthe review of #3469 missed it', 3469],
+    // A filing word used in another sense is not a filing phrase.
+    ['we found that the review of #3469 missed it', 3469],
+    ['no findings; the review of #3469 was clean', 3469],
+    ['found after the review of #3469', 3469],
+    ['found during review of #3469', 3469],
+    ['a finding was raised after the review of #3469 closed', 3469],
+    ['this was found by users, the review of #3469 missed it', 3469],
+    ['Follow-up needed: the review of #3469 passed this', 3469],
+    ['Escaped from PR #3469. We found the bug in prod; the review of #3469 did not catch it.', 3469],
+    // The phrase and the citation more than 30 characters apart.
+    ['Follow-up from the Opus second read and the formal review of #3469', 3469],
   ];
   for (const [body, pr] of followUps) assert.equal(isReviewFollowUp(body, pr), true, body);
   for (const [body, pr] of escapes) assert.equal(isReviewFollowUp(body, pr), false, body);
