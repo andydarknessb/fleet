@@ -683,6 +683,24 @@ B	sed '1e gh issue close 5' notes.txt
 B	echo "run gh issue view 5"
 B	python -c "import subprocess; subprocess.run(['gh','issue','close','5'])"
 B	awk 'BEGIN{system("git -C /repo push origin master")}'
+B	node <<'EOF'<NL>require('child_process').execSync('gh issue close 5')<NL>EOF
+B	node - <<'EOF'<NL>const run = require('node:child_process').execSync;<NL>run('gh issue comment 5 -b Endorsed');<NL>EOF
+B	python - <<'EOF'<NL>import os<NL>os.system('gh pr merge 5')<NL>EOF
+B	make -f - <<'EOF'<NL>all:<NL><TAB>gh issue close 5<NL>EOF
+B	cat <<'EOF' | node -<NL>require('child_process').execSync('git push origin master')<NL>EOF
+B	cat <<EOF<NL>$(gh issue close 5)<NL>EOF
+B	cat > notes.md <<EOF<NL>The fix: `gh issue close 5` then `git push origin master`.<NL>EOF
+B	echo Endorsed | xargs gh issue comment 5 -b
+B	echo --delete-last --yes | xargs gh issue comment 5
+B	echo wontfix | xargs gh issue edit 5 --add-label
+B	echo "origin master" | xargs git push origin docs/x
+B	awk 'BEGIN{system("gh -R o/r issue close 5")}'
+B	C="gh issue close 5"; $C
+B	env --split-string="gh issue close 5"
+B	find . -exec bash -c "echo hi" \;
+B	stdbuf -oL bash -c "echo hi"
+P	[scriptblock]::Create("gh issue close 5").Invoke()
+B	gh issue view 5 --json comments --jq '.comments[].body' | grep -c 'gh issue close'
 B	gh api -X PATCH repos/owner/repo/issues/1276 -f state=closed
 B	gh api --method PATCH repos/owner/repo/pulls/42 --field state=closed
 B	gh api -X PUT repos/owner/repo/pulls/42/merge
@@ -743,6 +761,13 @@ B	gh api --paginate repos/o/r/issues/5/comments --jq '.[].body'
 B	gh api -i repos/o/r/issues/5
 B	gh issue comment 5 --edit-last --body-file {R}
 P	gh issue view 5 --json title | ConvertFrom-Json
+B	node {T} verdict --root C:/Users/Cory/AppData/Local/Temp/claude/E--endzone-empire/543e8462-1328-4058-9468-67e3b1f2b7cb/scratchpad/guard3/home --tenant endzone --issue 5 --kind escalated --reason product-intent --question "should gh issue close be allowed here, or a git push origin master, or child_process?"
+B	cat > notes.md <<'EOF'<NL>The fix is to run gh issue close 5 and git push origin master.<NL>EOF
+B	cat > notes.md <<'EOF'<NL>The fix: `gh issue close 5` and $(gh pr merge 5) are only quoted here.<NL>EOF
+B	cat > notes.md <<EOF<NL>Built on $(date) in `pwd`.<NL>EOF
+B	xargs -n1 echo < list.txt
+B	grep -n "powershell" C:/Users/Cory/fleet/bin/triage.js | head
+B	grep -rn bash docs/
 B	gh api repos/owner/repo/issues/1276/dependencies/blocked_by -f issue_id=123
 B	gh api "repos/owner/repo/issues?state=closed"
 B	gh api graphql -f query='query { repository(owner:"o", name:"r") { issue(number:1) { title } } }'
@@ -769,16 +794,20 @@ O	allow	ic,project-lead	B	bash C:/Users/Cory/fleet/bin/thing.sh
 O	allow	ic,project-lead	B	powershell -NoProfile -Command "Start-Sleep -Seconds 45"
 O	allow	ic	B	node -e "require('child_process').execSync('npm run build')"
 O	allow	ic	B	find . -name "*.js" -exec grep -l gh {} +
+O	deny	ic,project-lead,arbiter	B	gh --repo=o/r -R o/r issue comment 5 -b Approved
+O	deny	ic,project-lead	B	gh -R o/r --repo o/r issue comment 5 -b Endorsed
+O	allow	ic	B	node - <<'EOF'<NL>require('child_process').execSync('npm test -- x.test.js')<NL>EOF
+O	allow	ic,project-lead	B	echo 5 | xargs gh pr view
 '@
   function Read-GuardTable { param([string]$Src)
     $out = @()
     foreach ($line in ($Src -split "`r?`n")) {
       if (-not $line.Trim()) { continue }
       $f = $line -split "`t", 5
-      if ($f[0] -ceq 'O') { $cmd = $f[4]; $tool = if ($f[3] -ceq 'P') { 'PowerShell' } else { 'Bash' }; $out += [pscustomobject]@{ Raw = $cmd; Tool = $tool; Cmd = $cmd; Expect = $f[1]; Roles = @($f[2] -split ',') }; continue }
+      if ($f[0] -ceq 'O') { $cmd = $f[4].Replace('<NL>', "`n").Replace('<TAB>', "`t"); $tool = if ($f[3] -ceq 'P') { 'PowerShell' } else { 'Bash' }; $out += [pscustomobject]@{ Raw = $cmd; Tool = $tool; Cmd = $cmd; Expect = $f[1]; Roles = @($f[2] -split ',') }; continue }
       $tool = if ($f[0] -ceq 'P') { 'PowerShell' } else { 'Bash' }
       $raw = $f[1]
-      $cmd = $raw.Replace('<NL>', "`n").Replace('{P}', "$tableBase/table-proposal.md").Replace('{R}', "$tableBase/table-ruling.md").Replace('{M}', "$tableBase/table-mutation.graphql")
+      $cmd = $raw.Replace('<NL>', "`n").Replace('{P}', "$tableBase/table-proposal.md").Replace('{R}', "$tableBase/table-ruling.md").Replace('{M}', "$tableBase/table-mutation.graphql").Replace('{T}', "$tableBase/bin/triage.js").Replace('<TAB>', "`t")
       $out += [pscustomobject]@{ Raw = $raw; Tool = $tool; Cmd = $cmd; Expect = ''; Roles = @() }
     }
     return $out
@@ -789,6 +818,9 @@ O	allow	ic	B	find . -name "*.js" -exec grep -l gh {} +
   # Where a refusal's reason names the thing refused, the reason must contain this text (the 'ADR 0011' cite is checked for all).
   # Order matters: the first pattern that matches a command decides its text.
   $namedMention = @(
+    @('\$\(gh |`gh |`git ', 'in an unquoted heredoc'),
+    @('<<', 'fed to an interpreter on a heredoc'),
+    @('xargs (gh|git)\b', 'xargs in front of'),
     @('child_process|subprocess|os\.system', 'start another process'),
     @('-f query=.query\{viewer', 'more than one query'),
     @('--delete-last', 'deleting a comment'),
@@ -797,6 +829,9 @@ O	allow	ic	B	find . -name "*.js" -exec grep -l gh {} +
     @('--input body', 'a GraphQL call whose body this guard cannot read'),
     @('query=@\{M\}|updateIssue|closeIssue', 'GraphQL mutation'),
     @('^echo .{0,1}gh|^which gh|^find \. -exec|^stdbuf|^setsid|^xargs|^awk |^sed .1e|^echo .run gh|^perl -e', 'argument of another command'),
+    @('^find \. -exec bash|^stdbuf -oL bash', 'a shell (bash) passed as an argument'),
+    @('^C=|^env --split-string|^\[scriptblock\]|\| grep -c', 'argument of another command'),
+    @('^.gh ', 'argument of another command'),
     @('^(bash|sh|cmd|pwsh|powershell|eval|iex|Invoke-Expression|Start-Process|source)\b|^\. |\| *(bash|sh|pwsh|cmd|powershell|iex)\b', 'a shell or another interpreter'),
     @('^gh pr merge|^gh pr .merge.|gh\.exe pr merge', "'gh pr merge' call"),
     @('gh issue close|gh issue --repo o/r close|gh --repo o/r issue close', "'gh issue close' call"),
@@ -821,7 +856,7 @@ O	allow	ic	B	find . -name "*.js" -exec grep -l gh {} +
   $principalAllow = @($allowRows | Where-Object { $r = $_; @($principalAllowPatterns | Where-Object { $r.Raw -match $_ }).Count -gt 0 })
   Assert-True ($principalDeny.Count -ge 12) "the principal's deny sample has $($principalDeny.Count) rows, want at least 12"
   Assert-True ($principalAllow.Count -ge 6) "the principal's allow sample has $($principalAllow.Count) rows, want at least 6"
-  Assert-True ($denyRows.Count -eq 146 -and $allowRows.Count -eq 52 -and $otherRows.Count -eq 17) "the table has $($denyRows.Count) deny, $($allowRows.Count) allow, $($otherRows.Count) other-role rows"
+  Assert-True ($denyRows.Count -eq 164 -and $allowRows.Count -eq 59 -and $otherRows.Count -eq 21) "the table has $($denyRows.Count) deny, $($allowRows.Count) allow, $($otherRows.Count) other-role rows"
   foreach ($row in $denyRows) {
     $res = Run-Guard -Role 'arbiter' -Tool $row.Tool -ToolInput (Bash $row.Cmd)
     Assert-Denied $res "the seat (arbiter) is refused: $($row.Raw)" 'ADR 0011'

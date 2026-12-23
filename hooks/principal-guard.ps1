@@ -24,8 +24,17 @@
 #        dot-run command): the seat fails closed, so nothing reaches gh or git through a
 #        spelling the guard does not follow. gh or git push as an ARGUMENT of another
 #        command is refused, as a word (find -exec gh) or inside a string (awk, sed, a
-#        one-liner). Inline node or python code that names child_process or subprocess
-#        is refused. A gh api flag the guard does not read is refused.
+#        one-liner), in a heredoc fed to an interpreter, or inside $(...) or backticks in an
+#        unquoted heredoc (Bash runs those; a quoted delimiter is text). xargs in front of gh or git is
+#        refused (it appends arguments the guard cannot see). Inline node or python code
+#        that names child_process or subprocess is refused. A gh api flag the guard does
+#        not read is refused. The door (node <FLEET_HOME>/bin/triage.js) is exempt from
+#        the net: its --premise, --edits and --question quote tickets.
+#        This is a guard against the ordinary ways a session reaches for a command, not a
+#        sandbox (ruling 15). Residue, as it was for the Principal: a command or an
+#        argument held in a variable or a glob, an array-form spawn in a language the net
+#        does not read, a script file (./x.sh, make, npm run), a git alias defined on the
+#        command line.
 #        In every OTHER role a command line inside another interpreter is read as units
 #        of its own (best effort), so rule 2 sees a comment posted through one.
 #        ACCEPTED RESIDUE: a script file the seat runs with node, a body file rewritten in
@@ -521,6 +530,29 @@ if ($tool -in @('Bash', 'PowerShell')) {
   # guard cannot read (stdin, a command substitution, a variable, a splat, --input, a
   # GraphQL comment mutation or query it cannot read, a file it cannot open) is refused
   # on its own terms, never cleared.
+  # The seat's text patterns (fleet #471): a gh command, a git push, code that starts another process.
+  $seatGhText = '(?m)(^|[^\w.-])gh(\.exe)?["'']?\s+[A-Za-z-]'
+  $seatPushText = '(?m)(^|[^\w.-])git(\.exe)?\b[^|;&\r\n]{0,80}\bpush\b'
+  $seatSpawnText = 'child_process|process\.binding|process\.dlopen|subprocess|os\.system|os\.popen|os\.exec'
+  # A heredoc fed to an interpreter is a script, and its body is stripped below with every other heredoc: for the seat it is
+  # read here first. A heredoc written to a file or passed to gh is text and is not read (a comment body may quote a command).
+  if ($seatRole) {
+    foreach ($hm in [regex]::Matches($cmd, '(?m)^(?<pre>[^\r\n]*?)<<-?\s*(?<q>["'']?)(?<d>\w+)\k<q>(?<post>[^\r\n]*)\r?\n(?<body>[\s\S]*?)\r?\n[ \t]*\k<d>[ \t]*(?=\r?\n|$)')) {
+      $around = $hm.Groups['pre'].Value + ' ' + $hm.Groups['post'].Value
+      # An unquoted delimiter makes Bash run every $(...) and backtick in the body, whatever the heredoc is fed to.
+      if (-not $hm.Groups['q'].Value) {
+        foreach ($sub in [regex]::Matches($hm.Groups['body'].Value, '\$\((?<a>[^)]*)\)|`(?<b>[^`]*)`')) {
+          $inner = $sub.Groups['a'].Value + $sub.Groups['b'].Value
+          if ($inner -match $seatGhText -or $inner -match $seatPushText) { $reason = "a gh command or a git push inside $(...) or backticks in an unquoted heredoc is outside $seat's boundary: Bash runs it. Quote the delimiter (<<'EOF') for text, and run gh itself $cite" }
+        }
+      }
+      if ($around -notmatch '(?<![\w.-])(?:bash|sh|zsh|dash|node|nodejs|bun|deno|python[\d.]*|py|perl|ruby|php|make|awk|sed|powershell|pwsh|cmd)(?:\.exe)?(?![\w-])') { continue }
+      $body = $hm.Groups['body'].Value
+      if ($body -match $seatGhText -or $body -match $seatPushText -or $body -match $seatSpawnText) {
+        $reason = "a script fed to an interpreter on a heredoc that runs gh, a git push or another process is outside $seat's boundary: this guard reads gh only as the command itself, so run the command directly $cite"
+      }
+    }
+  }
   $stripped = [regex]::Replace($cmd, '<<-?\s*(["'']?)(\w+)\1[^\r\n]*\r?\n[\s\S]*?\r?\n[ \t]*\2[ \t]*(?=\r?\n|$)', '#heredoc-stripped')
   $units = Read-ShellUnits $stripped $tool
   $mutationRx = '\b(?:add|update)\w*Comment|addPullRequestReview'
@@ -533,6 +565,8 @@ if ($tool -in @('Bash', 'PowerShell')) {
     $w[$k] = [pscustomobject]@{ Text = ($w[$k].Text -replace '^[{!]+', ''); Alt = $w[$k].Alt; Inspectable = $w[$k].Inspectable; Sentinel = $false }
     $g = -1
     $j = $k
+    $viaXargs = $false
+    $isDoor = $false
     while ($j -lt $w.Count) {
       $tx = $w[$j].Text
       if ($w[$j].Sentinel) { break }
@@ -567,6 +601,7 @@ if ($tool -in @('Bash', 'PowerShell')) {
         continue
       }
       if ($nm -eq 'xargs') {
+        $viaXargs = $true
         $j++
         while ($j -lt $w.Count -and $w[$j].Text -match '^-') { if ($w[$j].Text -cmatch '^(-I|-n|-P|-L|-s|-d|-E|-a|-l|-i)$') { $j++ }; $j++ }
         continue
@@ -587,12 +622,19 @@ if ($tool -in @('Bash', 'PowerShell')) {
       # unless it can start a process.
       if ($seatRole) {
         if ($tx -ceq '.' -or $nm -match '^(bash|sh|zsh|dash|ksh|fish|cmd|pwsh|powershell|eval|iex|Invoke-Expression|Start-Process|saps|start|source)$') {
-          $reason = "running a shell or another interpreter ($nm) is outside $seat's boundary: this guard reads the command line it is given, so run the command itself (to wait, use sleep <seconds>) $cite"
+          $reason = "running a shell or another interpreter ($nm) is outside $seat's boundary: this guard reads the command line it is given, so run the command itself (to wait, run sleep in the background or end the turn: a worker's result wakes you) $cite"
           break
         }
+        if ($viaXargs -and ($nm -eq 'gh' -or $nm -eq 'git')) {
+          $reason = "xargs in front of $nm appends arguments this guard cannot read, which is outside $seat's boundary: run $nm itself with its arguments written out $cite"
+          break
+        }
+        # The door: node <FLEET_HOME>/bin/triage.js. Its --premise, --edits and --question quote tickets, so its arguments are text.
+        $isDoor = ($nm -match '^(node|nodejs)$') -and (($j + 1) -lt $w.Count) -and ((Normalize-Path $w[$j + 1].Text "$($inp.cwd)") -eq (Normalize-Path "$home_/bin/triage.js" ''))
+        if ($isDoor) { break }
         if ($nm -match '^(node|nodejs|bun|deno|python[\d.]*|py)$') {
           for ($q = $j + 1; $q -lt $w.Count; $q++) {
-            if ($w[$q].Text -match 'child_process|process\.binding|process\.dlopen|subprocess|os\.system|os\.popen|os\.exec') { $reason = "inline code that can start another process (child_process, subprocess) is outside $seat's boundary: run the command itself $cite" }
+            if ($w[$q].Text -match $seatSpawnText) { $reason = "inline code that can start another process (child_process, subprocess) is outside $seat's boundary: run the command itself $cite" }
           }
           # no break: the net below still reads the code's text
         }
@@ -646,14 +688,18 @@ if ($tool -in @('Bash', 'PowerShell')) {
       # wrapper this loop does not know) or sits inside a string (awk 'system("gh ...")', sed's e, a one-liner).
       # The allowlist above reads gh only as the command. gh's own arguments are not read here, so a comment body
       # may quote a command. Over-refusal is accepted: echo "run gh issue view" is refused too.
-      if ($seatRole -and -not $reason) {
+      if ($seatRole -and -not $reason -and -not $isDoor) {
         $sawGit = $false
-        for ($q = $j + 1; $q -lt $w.Count; $q++) {
+        for ($q = $k; $q -lt $w.Count; $q++) {
           $wt = $w[$q].Text
           $an = ($wt -replace '^.*[\\/]', '') -replace '\.exe$', ''
-          if ($an -eq 'gh' -or $wt -match '(^|[^\w.-])gh(\.exe)?["'']?\s+[A-Za-z]') { $reason = "a gh command passed as an argument of another command is outside $seat's boundary: this guard reads gh only as the command itself, so run gh directly (text for a comment goes in a file, written with the Write tool and passed with --body-file) $cite"; break }
-          if ($an -eq 'git') { $sawGit = $true }
-          if (($sawGit -and $an -eq 'push') -or $wt -match '(^|[^\w.-])git(\.exe)?\b[^|;&]{0,80}\bpush\b') { $reason = "git push passed as an argument of another command is outside $seat's boundary: run git push itself, to a docs/ branch $cite"; break }
+          if (($q -ne $j -and $an -eq 'gh') -or $wt -match $seatGhText) { $reason = "a gh command passed as an argument of another command is outside $seat's boundary: this guard reads gh only as the command itself, so run gh directly (text for a comment goes in a file, written with the Write tool and passed with --body-file) $cite"; break }
+          # A shell named as an argument counts only with its command flag after it (find -exec bash -c ...): grep "powershell" file is a search.
+          $shellRuns = $false
+          if ($q -ne $j -and $an -match '^(bash|sh|zsh|dash|ksh|cmd|pwsh|powershell)$') { for ($s = $q + 1; $s -lt $w.Count -and $s -le $q + 6; $s++) { if ($w[$s].Text -match '^(-[A-Za-z]*c[A-Za-z]*|/{1,2}[ck])$') { $shellRuns = $true } } }
+          if ($shellRuns) { $reason = "a shell ($an) passed as an argument of another command is outside $seat's boundary: run the command itself $cite"; break }
+          if ($q -ne $j -and $an -eq 'git') { $sawGit = $true }
+          if (($sawGit -and $an -eq 'push') -or $wt -match $seatPushText) { $reason = "git push passed as an argument of another command is outside $seat's boundary: run git push itself, to a docs/ branch $cite"; break }
         }
       }
       continue
@@ -661,8 +707,10 @@ if ($tool -in @('Bash', 'PowerShell')) {
     $args_ = @()
     if (($g + 1) -lt $w.Count) { $args_ = @($w[($g + 1)..($w.Count - 1)]) }
     # gh accepts -R/--repo before the subcommand too (gh -R o/r issue comment ...): read past it, in every role (fleet #471).
-    while ($args_.Count -gt 0 -and $args_[0].Text -cmatch '^(-R|--repo)$') { $args_ = if ($args_.Count -gt 2) { @($args_[2..($args_.Count - 1)]) } else { @() } }
-    while ($args_.Count -gt 0 -and $args_[0].Text -cmatch '^(--repo=|-R.)') { $args_ = if ($args_.Count -gt 1) { @($args_[1..($args_.Count - 1)]) } else { @() } }
+    while ($args_.Count -gt 0 -and $args_[0].Text -cmatch '^(-R|--repo)') {
+      $skip = if ($args_[0].Text -cmatch '^(-R|--repo)$') { 2 } else { 1 }
+      $args_ = if ($args_.Count -gt $skip) { @($args_[$skip..($args_.Count - 1)]) } else { @() }
+    }
     if ($args_.Count -eq 0) { continue }
     if ($tool -eq 'PowerShell') {
       foreach ($aw in $args_) { if ($aw.Text -ceq '--%') { $reason = Get-UninspectableReason 'a PowerShell stop-parsing (--%) argument list'; break } }
