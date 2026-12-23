@@ -114,7 +114,7 @@ job and transcript remain. Reaping is not a fault and loses no work.
 _Avoid_: died, down, retired (the fleet ending a session on purpose)
 
 **Stall**:
-A Work record in `implementing` or `revision` whose IC has sat at a turn boundary, idle or reaped, for two hours. It wakes the project lead; a stall that outlasts that wake by two more hours is an escalation. Once a Stall has escalated it is the owner's, and fleet-dead does not count its record as work waiting (fleet #467).
+A Work record in `implementing` or `revision` whose IC has sat at a turn boundary, idle or reaped, for two hours. It wakes the project lead; a stall that outlasts that wake by two more hours is an escalation.
 _Avoid_: stuck (a busy session making no progress), hung
 
 **Page**:
