@@ -20,6 +20,7 @@ $opusId = $modelIndex.opus
 $sonnetId = $modelIndex.sonnet
 # the short form Resolve-LaunchModel builds from that id: claude-sonnet-5-6 is sonnet-5.6.
 $sonnetToken = 'sonnet-' + (($sonnetId -replace '^claude-sonnet-', '') -replace '-', '.')
+$opusToken = 'opus-' + (($opusId -replace '^claude-opus-', '') -replace '-', '.')
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("fleet-sentinel-static-test-" + [guid]::NewGuid().ToString('N'))
 $oldPath = $env:PATH
 $oldProfile = $env:USERPROFILE
@@ -229,13 +230,13 @@ exit 0
   $s12b = Run-Check -Apply
   $calls12b = @(Get-Calls)
   Assert-True (($calls12b -contains 'claude respawn job-pe') -and -not ($calls12b -contains 'launch pe-test')) "S12b: a principal frozen on the current default sonnet id respawns (calls: $($calls12b -join '; '))"
-  # S12c (fleet #476): the old Sonnet 5.5 default, with no recorded model, is stale now: stopped and relaunched on the current default sonnet id.
-  Set-Job 'job-pe' @('--name', 'pe-test', '--agent', 'principal', '--settings', 'x', '--model', 'claude-sonnet-5-5', '--effort', 'high')
+  # S12c (fleet #476): a stale sonnet id (claude-sonnet-1-1, which no default is), with no recorded model, is stale now: stopped and relaunched on the current default sonnet id.
+  Set-Job 'job-pe' @('--name', 'pe-test', '--agent', 'principal', '--settings', 'x', '--model', 'claude-sonnet-1-1', '--effort', 'high')
   Reset-Calls
   $s12c = Run-Check -Apply
   $calls12c = @(Get-Calls)
   $r12c = @($s12c.respawned | Where-Object { $_.name -eq 'pe-test' })[0]
-  Assert-True (($calls12c -contains 'claude stop job-pe') -and ($calls12c -contains 'launch pe-test') -and -not ($calls12c -contains 'claude respawn job-pe') -and "$($r12c.reason)".Contains($sonnetId)) "S12c (fleet #476): a principal frozen on the old Sonnet 5.5 default is relaunched onto the index's sonnet id, not respawned (calls: $($calls12c -join '; '); reason: $($r12c.reason))"
+  Assert-True (($calls12c -contains 'claude stop job-pe') -and ($calls12c -contains 'launch pe-test') -and -not ($calls12c -contains 'claude respawn job-pe') -and "$($r12c.reason)".Contains($sonnetId)) "S12c (fleet #476): a principal frozen on a stale sonnet id is relaunched onto the index's sonnet id, not respawned (calls: $($calls12c -join '; '); reason: $($r12c.reason))"
   Remove-Item Env:MOCK_ROW_NAME -ErrorAction SilentlyContinue
   Remove-Item "$testRoot\state\flags\principal-live" -ErrorAction SilentlyContinue
 
@@ -256,31 +257,33 @@ exit 0
     $rep = Run-Check -Apply
     return [pscustomobject]@{ calls = @(Get-Calls); launches = @(Get-LaunchReasons); report = $rep }
   }
-  # A1: an Arbiter on the old Opus 5.5 default, no recorded model: stopped and relaunched through the door on the current default opus id, never respawned.
-  $a1 = Run-Static 'ar-test' 'arbiter' '' @('--name', 'ar-test', '--agent', 'arbiter', '--settings', 'x', '--model', 'claude-opus-5-5', '--effort', 'xhigh')
+  # A1: an Arbiter on a stale opus id (claude-opus-1-1, which no default is), no recorded model: stopped and relaunched through the door on the current default opus id, never respawned.
+  $a1 = Run-Static 'ar-test' 'arbiter' '' @('--name', 'ar-test', '--agent', 'arbiter', '--settings', 'x', '--model', 'claude-opus-1-1', '--effort', 'xhigh')
   $ra1 = @($a1.report.respawned | Where-Object { $_.name -eq 'ar-test' })[0]
-  Assert-True (($a1.calls -contains 'claude stop job-s') -and ($a1.calls -contains 'launch ar-test') -and -not ($a1.calls -contains 'claude respawn job-s')) "A1 (fleet #476): an arbiter on the old Opus 5.5 default is stopped and relaunched, not respawned (calls: $($a1.calls -join '; '))"
+  Assert-True (($a1.calls -contains 'claude stop job-s') -and ($a1.calls -contains 'launch ar-test') -and -not ($a1.calls -contains 'claude respawn job-s')) "A1 (fleet #476): an arbiter on a stale opus id is stopped and relaunched, not respawned (calls: $($a1.calls -join '; '))"
   Assert-True ("$($ra1.reason)".Contains($opusId) -and ($a1.launches -contains 'ar-test|respawn-fallback')) "A1 (fleet #476): the relaunch names the index's opus id and respawn-fallback (reason: $($ra1.reason); launches: $($a1.launches -join '; '))"
-  # A2: an Arbiter recorded with the new token on its frozen Opus 5.6 respawns as a current job does.
-  $a2 = Run-Static 'ar-test' 'arbiter' 'opus-5.6' @('--name', 'ar-test', '--agent', 'arbiter', '--settings', 'x', '--model', 'claude-opus-5-6', '--effort', 'xhigh')
-  Assert-True (($a2.calls -contains 'claude respawn job-s') -and -not (@($a2.calls) | Where-Object { $_ -like 'launch *' })) "A2 (fleet #476): an arbiter recorded opus-5.6 on Opus 5.6 respawns (calls: $($a2.calls -join '; '))"
-  # A3: a row that records the old token opus-5.5 is a hand-set choice: its frozen Opus 5.5 respawns, nothing is moved.
+  # A2: an Arbiter recorded with the current default token, on its frozen current default id, respawns as a current job does.
+  $a2 = Run-Static 'ar-test' 'arbiter' $opusToken @('--name', 'ar-test', '--agent', 'arbiter', '--settings', 'x', '--model', $opusId, '--effort', 'xhigh')
+  Assert-True (($a2.calls -contains 'claude respawn job-s') -and -not (@($a2.calls) | Where-Object { $_ -like 'launch *' })) "A2 (fleet #476): an arbiter recorded its current default token on its current default id respawns (calls: $($a2.calls -join '; '))"
+  # A3: a row that records the explicit token opus-5.5 respawns on its own frozen Opus 5.5 (the current default when the index is at 5.5), nothing is moved.
   $a3 = Run-Static 'ar-test' 'arbiter' 'opus-5.5' @('--name', 'ar-test', '--agent', 'arbiter', '--settings', 'x', '--model', 'claude-opus-5-5', '--effort', 'xhigh')
   Assert-True (($a3.calls -contains 'claude respawn job-s') -and -not (@($a3.calls) | Where-Object { $_ -like 'launch *' })) "A3 (fleet #476): an arbiter recorded opus-5.5 respawns on its own Opus 5.5 (calls: $($a3.calls -join '; '))"
-  # A4: the same hand-set opus-5.5 row, relaunched for another reason (its frozen effort is stale): the relaunch carries -Model opus-5.5.
+  # A4: the same opus-5.5 row, relaunched for another reason (its frozen effort is stale): the relaunch carries -Model opus-5.5 when that token is hand-set.
+  # While the index's opus token is opus-5.5 it is the current default, so the row is relaunched with no -Model, as L4 is.
   $a4 = Run-Static 'ar-test' 'arbiter' 'opus-5.5' @('--name', 'ar-test', '--agent', 'arbiter', '--settings', 'x', '--model', 'claude-opus-5-5', '--effort', 'high')
-  Assert-True (($a4.calls -contains 'launch ar-test|opus-5.5') -and -not ($a4.calls -contains 'claude respawn job-s')) "A4 (fleet #476): a relaunch of a row recorded opus-5.5 keeps -Model opus-5.5 (calls: $($a4.calls -join '; '))"
+  $a4Want = if ($opusToken -eq 'opus-5.5') { 'launch ar-test' } else { 'launch ar-test|opus-5.5' }
+  Assert-True (($a4.calls -contains $a4Want) -and -not ($a4.calls -contains 'claude respawn job-s')) "A4 (fleet #476): a relaunch of a row recorded opus-5.5 must be $a4Want (calls: $($a4.calls -join '; '))"
   # A5 (fleet #476): an Arbiter row that records sonnet-5.6, a hand-set model that is not the Arbiter's default, is kept and carried into a relaunch as -Model.
   $a5 = Run-Static 'ar-test' 'arbiter' 'sonnet-5.6' @('--name', 'ar-test', '--agent', 'arbiter', '--settings', 'x', '--model', 'claude-sonnet-5-6', '--effort', 'high')
   Assert-True (($a5.calls -contains 'claude stop job-s') -and ($a5.calls -contains 'launch ar-test|sonnet-5.6') -and -not ($a5.calls -contains 'claude respawn job-s')) "A5 (fleet #476): a relaunch of an arbiter row recording sonnet-5.6 keeps -Model sonnet-5.6 (calls: $($a5.calls -join '; '))"
-  # L1: a project lead on the old Sonnet 5.5 default, no recorded model: stopped and relaunched on the current default sonnet id.
-  $l1 = Run-Static 'pl-test' 'project-lead' '' @('--name', 'pl-test', '--agent', 'project-lead', '--settings', 'x', '--model', 'claude-sonnet-5-5', '--effort', 'high')
+  # L1: a project lead on a stale sonnet id (claude-sonnet-1-1), no recorded model: stopped and relaunched on the current default sonnet id.
+  $l1 = Run-Static 'pl-test' 'project-lead' '' @('--name', 'pl-test', '--agent', 'project-lead', '--settings', 'x', '--model', 'claude-sonnet-1-1', '--effort', 'high')
   $rl1 = @($l1.report.respawned | Where-Object { $_.name -eq 'pl-test' })[0]
-  Assert-True (($l1.calls -contains 'claude stop job-s') -and ($l1.calls -contains 'launch pl-test') -and -not ($l1.calls -contains 'claude respawn job-s') -and "$($rl1.reason)".Contains($sonnetId)) "L1 (fleet #476): a project lead on the old Sonnet 5.5 default is relaunched onto the index's sonnet id, not respawned (calls: $($l1.calls -join '; '); reason: $($rl1.reason))"
-  # L2: a project lead recorded with the new token on its frozen Sonnet 5.6 respawns.
-  $l2 = Run-Static 'pl-test' 'project-lead' 'sonnet-5.6' @('--name', 'pl-test', '--agent', 'project-lead', '--settings', 'x', '--model', 'claude-sonnet-5-6', '--effort', 'high')
-  Assert-True (($l2.calls -contains 'claude respawn job-s') -and -not (@($l2.calls) | Where-Object { $_ -like 'launch *' })) "L2 (fleet #476): a project lead recorded sonnet-5.6 on Sonnet 5.6 respawns (calls: $($l2.calls -join '; '))"
-  # L3: a project lead that records the old token sonnet-5.5 is a hand-set choice: its frozen Sonnet 5.5 respawns, nothing is moved.
+  Assert-True (($l1.calls -contains 'claude stop job-s') -and ($l1.calls -contains 'launch pl-test') -and -not ($l1.calls -contains 'claude respawn job-s') -and "$($rl1.reason)".Contains($sonnetId)) "L1 (fleet #476): a project lead on a stale sonnet id is relaunched onto the index's sonnet id, not respawned (calls: $($l1.calls -join '; '); reason: $($rl1.reason))"
+  # L2: a project lead recorded with the current default token, on its frozen current default id, respawns.
+  $l2 = Run-Static 'pl-test' 'project-lead' $sonnetToken @('--name', 'pl-test', '--agent', 'project-lead', '--settings', 'x', '--model', $sonnetId, '--effort', 'high')
+  Assert-True (($l2.calls -contains 'claude respawn job-s') -and -not (@($l2.calls) | Where-Object { $_ -like 'launch *' })) "L2 (fleet #476): a project lead recorded its current default token on its current default id respawns (calls: $($l2.calls -join '; '))"
+  # L3: a project lead that records the explicit token sonnet-5.5 respawns on its own frozen Sonnet 5.5 (the current default when the index is at 5.5), nothing is moved.
   $l3 = Run-Static 'pl-test' 'project-lead' 'sonnet-5.5' @('--name', 'pl-test', '--agent', 'project-lead', '--settings', 'x', '--model', 'claude-sonnet-5-5', '--effort', 'high')
   Assert-True (($l3.calls -contains 'claude respawn job-s') -and -not (@($l3.calls) | Where-Object { $_ -like 'launch *' })) "L3 (fleet #476): a project lead recorded sonnet-5.5 respawns on its own Sonnet 5.5 (calls: $($l3.calls -join '; '))"
   # L4 (fleet #476): a row that records the lead's current default token is relaunched as exactly 'launch pl-test', with no -Model, so it follows later default changes.

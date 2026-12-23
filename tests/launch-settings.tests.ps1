@@ -352,7 +352,7 @@ exit $LASTEXITCODE
   $rp = Run-Launch @('-Role', 'principal', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'Propose triage.', '-DryRun')
   Assert-True ($rp.dryRun -eq $true) "a principal dry run must pass the gates (got: $rp)"
   $wantSonnet = "--model $($modelIndex.sonnet) "
-Assert-True ("$($rp.command)".Contains($wantSonnet)) 'a principal with no -Model must run the sonnet id in config/models.json (fleet #477)'
+  Assert-True ("$($rp.command)".Contains($wantSonnet)) 'a principal with no -Model must run the sonnet id in config/models.json (fleet #477)'
   Assert-True ("$($rp.command)" -match '--effort high') 'a principal must run at the role file effort'
   Assert-True ($rp.budget.ceiling -eq 30000) 'the principal ceiling must come from config/cycle.json'
   $denyP = @((Get-Content "$testRoot\state\sessions\pe-test.settings.dry-run.json" -Raw | ConvertFrom-Json).permissions.deny)
@@ -365,7 +365,7 @@ Assert-True ("$($rp.command)".Contains($wantSonnet)) 'a principal with no -Model
   $rar = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'Decide triage.', '-DryRun')
   Assert-True ($rar.dryRun -eq $true) "an arbiter dry run must pass the gates (got: $rar)"
   $wantOpus = "--model $($modelIndex.opus) "
-Assert-True ("$($rar.command)".Contains($wantOpus)) 'an arbiter with no -Model must run the opus id in config/models.json (fleet #477)'
+  Assert-True ("$($rar.command)".Contains($wantOpus)) 'an arbiter with no -Model must run the opus id in config/models.json (fleet #477)'
   Assert-True ("$($rar.command)" -match '--effort xhigh') 'an arbiter must run at the role file effort'
   Assert-True ($rar.budget.ceiling -eq 30000) 'the arbiter ceiling must come from config/cycle.json'
   # fleet #471, ruling 10 (owner-confirmed 2026-12-23): the Arbiter is the triage seat and gets the Principal's docs-only write access,
@@ -505,6 +505,23 @@ Assert-True ("$($rar.command)".Contains($wantOpus)) 'an arbiter with no -Model m
     Assert-True ("$($fa.command)".Contains('--model claude-opus-8-1 ') -and $fa.model -eq 'opus-8.1') "(b) $state index: an arbiter falls back to its role file's model: line (got: $fa)"
     Assert-True ("$($fl.command)".Contains('--model claude-sonnet-8-2 ')) "(b) $state index: a project lead falls back to its role file's model: line (got: $fl)"
     Assert-True ("$($fp.command)".Contains('--model claude-sonnet-8-2 ')) "(b) $state index: a principal falls back to its role file's model: line (got: $fp)"
+  }
+
+  # fleet #477 (review round 1): with no usable index, the fallback is the role file's model: line, held to its family's id shape. A line
+  # that is an alias, quoted, or of the other family launches with NO --model, as a role with no default does. An index value that is not
+  # exact (wrong case, a trailing newline, a non-ASCII digit) falls back to the role file.
+  Remove-Item "$testRoot\config\models.json" -ErrorAction SilentlyContinue
+  foreach ($line in @('model: opus', 'model: "claude-opus-8-1"', 'model: claude-sonnet-8-2')) {
+    Write-Utf8 "$testRoot\agents\arbiter.md" ((Get-Content "$testRoot\agents\arbiter.md" -Raw) -replace '(?m)^model: .*$', $line)
+    $fn = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-DryRun')
+    Assert-True (-not "$($fn.command)".Contains('--model')) "(c) with no index, an arbiter whose role file says '$line' launches with no --model (got: $fn)"
+  }
+  Write-Utf8 "$testRoot\agents\arbiter.md" ((Get-Content "$testRoot\agents\arbiter.md" -Raw) -replace '(?m)^model: .*$', 'model: claude-opus-8-1')
+  $arabicFive = [string][char]0x0665
+  foreach ($badIndex in @('{"opus":"CLAUDE-OPUS-5-7","sonnet":"claude-sonnet-5-6"}', '{"opus":"claude-opus-5-7\n","sonnet":"claude-sonnet-5-6"}', ('{"opus":"claude-opus-' + $arabicFive + '-7","sonnet":"claude-sonnet-5-6"}'))) {
+    Write-Utf8 "$testRoot\config\models.json" $badIndex
+    $fc = Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-DryRun')
+    Assert-True ("$($fc.command)".Contains('--model claude-opus-8-1 ') -and $fc.model -eq 'opus-8.1') "(c) an index value that is not an exact opus id falls back to the role file (index: $badIndex; got: $fc)"
   }
 
   Write-Output 'launch settings tests passed'

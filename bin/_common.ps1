@@ -336,14 +336,24 @@ function Resolve-LaunchModel {
   if ($Role -eq 'ic') { return [pscustomobject]@{ token = 'haiku'; id = $script:IcHaikuPin } }
   $family = switch ($Role) { 'arbiter' { 'opus' } 'principal' { 'sonnet' } 'project-lead' { 'sonnet' } default { '' } }
   if (-not $Model -and $family) {
-    # fleet #477: the family's default id from config/models.json; unreadable, or not an exact id of the family, falls back to the role file's model: line.
+    # fleet #477: the family's default id from config/models.json; unreadable, or not an exact id of the family, falls back to the role file's
+    # model: line, held to the same shape. Exact is case-sensitive, ASCII digits, and no trailing newline (the rule bin/models.js applies too).
+    $shape = '^claude-' + $family + '-[0-9]{1,2}(-[0-9]{1,2})?\z'
     $id = ''
     try { $id = "$((Read-Json "$FleetHome\config\models.json").$family)" } catch {}
-    if ($id -notmatch ('^claude-' + $family + '-\d{1,2}(-\d{1,2})?$')) { $id = Get-RoleModel $Role }
-    # The token is the id's short form: claude-opus-5-6 is opus-5.6. An id of any other shape is its own token.
-    $token = $id
-    if ($id -match ('^claude-' + $family + '-(\d{1,2})(?:-(\d{1,2}))?$')) { $token = "$family-$($Matches[1])"; if ($Matches[2]) { $token += ".$($Matches[2])" } }
+    if ($id -cnotmatch $shape) { $id = "$(Get-RoleModel $Role)" }
+    if ($id -cnotmatch $shape) { return [pscustomobject]@{ token = ''; id = '' } }
+    # The token is the id's short form: claude-opus-5-6 is opus-5.6, claude-opus-6 is opus-6.
+    $token = ''
+    if ($id -cmatch ('^claude-' + $family + '-([0-9]{1,2})\z')) { $token = "$family-$($Matches[1])" }
+    if ($id -cmatch ('^claude-' + $family + '-([0-9]{1,2})-([0-9]{1,2})\z')) { $token = "$family-$($Matches[1]).$($Matches[2])" }
     return [pscustomobject]@{ token = "$token"; id = "$id" }
+  }
+  # A row that records its family's current default token (opus-9.1 once the index holds claude-opus-9-1) is held to that default's id, as a
+  # row with no model is, so the same row behaves the same before and after a bump. Explicit tokens are unaffected (their ids are the same).
+  if ($family -and $Model) {
+    $current = Resolve-LaunchModel -Role $Role -Model ''
+    if ($Model -ceq $current.token) { return $current }
   }
   $id = if (-not $Model) { '' } elseif ($script:LaunchModelPins.ContainsKey($Model)) { $script:LaunchModelPins[$Model] } else { $Model }
   return [pscustomobject]@{ token = "$Model"; id = "$id" }
@@ -367,7 +377,8 @@ function Get-LaunchRoleEffort {
   return Get-RoleEffort $Role
 }
 function Get-RoleModel {
-  # The role file's `model:` alias (e.g. sonnet), or '' when it declares none.
+  # The first token after the first `model:` line anywhere in the role file, as written (an id, an alias such as sonnet,
+  # or a quoted value), or '' when there is none. Resolve-LaunchModel holds a family default to the id shape.
   param([string]$Role)
   $roleFile = "$FleetHome\agents\$Role.md"
   if (-not (Test-Path -LiteralPath $roleFile)) { return '' }
