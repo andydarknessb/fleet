@@ -5,7 +5,8 @@
 // lines, and file one fleet issue labelled `second-read` asking Cory's session to run the
 // existing `qa-reviewer` definition on opus against that PR (ruled 2026-09-24: a request
 // to Cory's session, no new role). The pick is deterministic for the week: the largest
-// diff not already picked (ties: lowest PR number). A re-review (an artifact with a
+// diff not already picked (ties: lowest PR number). When no zero-finding review qualifies, the
+// week's largest reviewed diff is picked instead (ruled 2026-12-23; the pick row's `rule` says which). A re-review (an artifact with a
 // `priorArtifact`) is not a candidate: it read only the fix range after findings.
 //
 // Picks are recorded in state/second-read/picks.jsonl, so a second run in the same week
@@ -73,6 +74,9 @@ function prNumbers(events) {
   return byRecord;
 }
 
+// The week's pick (ruled 2026-12-23): the largest zero-finding review over minChangedLines, or when none
+// qualifies, the largest reviewed diff over it whatever its findings. Both passes share one capped sizing,
+// so a review is sized once and the cap counts both passes.
 function selectSecondRead({ root, now, gh = defaultGh } = {}) {
   const base = baseOf(root);
   const settings = config(base);
@@ -80,56 +84,80 @@ function selectSecondRead({ root, now, gh = defaultGh } = {}) {
   const events = workState.readEvents(base);
   const tenants = workState.readTenantConfigs(base);
   const prs = prNumbers(events);
-  const picked = new Set(readPicks(base).map((pick) => pick.artifact));
-  const candidates = [];
-  const errors = [];
+  const picks = readPicks(base);
+  const picked = new Set(picks.map((pick) => pick.artifact));
+  const pickedPrs = new Set(picks.map((pick) => `${pick.tenant}#${pick.pr}`)); // keyed by tenant: the tenants' PR numbers overlap
+  const reviews = [];
   const seen = new Set();
-  let lookups = 0;
-  let skippedForCap = 0;
   for (const event of events) {
     if (event.type !== 'review-recorded' || event.changes?.kind !== 'formal' || !inWeek(week, event.at)) continue;
     const relative = String(event.changes.artifact || '');
     if (!relative || seen.has(relative)) continue;
     seen.add(relative);
     const artifact = readJson(path.join(base, relative), null);
-    if (!artifact || typeof artifact.noFindings !== 'string' || !artifact.noFindings.trim()) continue;
-    if (artifact.priorArtifact || event.changes.priorArtifact) continue;
+    if (!artifact || artifact.priorArtifact || event.changes.priorArtifact) continue;
+    const statement = typeof artifact.noFindings === 'string' ? artifact.noFindings.trim() : '';
+    const findings = Array.isArray(artifact.findings) ? artifact.findings : [];
+    if (!statement && !findings.length) continue;
     const tenant = String(event.recordId).split(':')[0];
-    const repo = tenants[tenant]?.github || null;
-    const pr = prs.get(event.recordId) || null;
-    const entry = { recordId: event.recordId, tenant, repo, pr, artifact: relative, reviewer: artifact.reviewer || event.actor || 'unknown', reviewedAt: event.at, headSha: event.changes.headSha || artifact.headSha || null, statement: artifact.noFindings.trim() };
-    if (!repo || !pr) { errors.push({ ...entry, error: !repo ? `no GitHub repo for tenant ${tenant}` : 'no PR number on the record' }); continue; }
-    // Each size is one bounded GitHub read; past secondRead.maxPrLookups the rest of the
-    // week's zero-finding reviews are counted, not sized.
-    if (lookups >= settings.maxPrLookups) { skippedForCap += 1; continue; }
-    lookups += 1;
-    let size;
-    try { size = JSON.parse(gh(['pr', 'view', String(pr), '-R', repo, '--json', 'additions,deletions,changedFiles'])); } catch (error) {
-      errors.push({ ...entry, error: String(error.message || error).split('\n')[0] });
-      continue;
-    }
-    const additions = Number(size.additions) || 0;
-    const deletions = Number(size.deletions) || 0;
-    const changedLines = additions + deletions;
-    if (changedLines <= settings.minChangedLines) continue;
-    candidates.push({ ...entry, additions, deletions, changedFiles: Number(size.changedFiles) || 0, changedLines, alreadyPicked: picked.has(relative) });
+    reviews.push({ recordId: event.recordId, tenant, repo: tenants[tenant]?.github || null, pr: prs.get(event.recordId) || null, artifact: relative, reviewer: artifact.reviewer || event.actor || 'unknown', reviewedAt: event.at, headSha: event.changes.headSha || artifact.headSha || null, zeroFinding: Boolean(statement), statement, findings: findings.length, summary: findings.map((finding) => String(finding?.summary || finding?.id || '')).join('; ') });
   }
-  candidates.sort((a, b) => b.changedLines - a.changedLines || a.pr - b.pr || a.artifact.localeCompare(b.artifact));
-  const pick = candidates.find((candidate) => !candidate.alreadyPicked) || null;
-  return { week, settings, candidates, pick, errors, skippedForCap };
+  const errors = [];
+  const sizes = new Map();
+  const capped = new Set();
+  let lookups = 0;
+  // One bounded GitHub read per review; past secondRead.maxPrLookups the review is counted as capped, not sized.
+  const sizeOf = (entry) => {
+    if (sizes.has(entry.artifact)) return sizes.get(entry.artifact);
+    if (!entry.repo || !entry.pr) {
+      errors.push({ ...entry, error: !entry.repo ? `no GitHub repo for tenant ${entry.tenant}` : 'no PR number on the record' });
+      sizes.set(entry.artifact, null);
+      return null;
+    }
+    if (lookups >= settings.maxPrLookups) { capped.add(entry.artifact); return null; }
+    lookups += 1;
+    try {
+      const size = JSON.parse(gh(['pr', 'view', String(entry.pr), '-R', entry.repo, '--json', 'additions,deletions,changedFiles']));
+      sizes.set(entry.artifact, { additions: Number(size.additions) || 0, deletions: Number(size.deletions) || 0, changedFiles: Number(size.changedFiles) || 0 });
+    } catch (error) {
+      errors.push({ ...entry, error: String(error.message || error).split('\n')[0] });
+      sizes.set(entry.artifact, null);
+    }
+    return sizes.get(entry.artifact);
+  };
+  const measure = (pool, isPicked) => {
+    const found = [];
+    for (const entry of pool) {
+      const size = sizeOf(entry);
+      const changedLines = size ? size.additions + size.deletions : 0;
+      if (changedLines > settings.minChangedLines) found.push({ ...entry, ...size, changedLines, alreadyPicked: isPicked(entry) });
+    }
+    return found.sort((a, b) => b.changedLines - a.changedLines || a.pr - b.pr || a.artifact.localeCompare(b.artifact));
+  };
+  const zero = measure(reviews.filter((entry) => entry.zeroFinding), (entry) => picked.has(entry.artifact));
+  const zeroPick = zero.find((candidate) => !candidate.alreadyPicked);
+  if (zeroPick) return { week, settings, candidates: zero, pick: { ...zeroPick, rule: 'zero-finding' }, errors, skippedForCap: capped.size };
+  const largest = measure(reviews, (entry) => picked.has(entry.artifact) || pickedPrs.has(`${entry.tenant}#${entry.pr}`));
+  const largestPick = largest.find((candidate) => !candidate.alreadyPicked);
+  return { week, settings, candidates: largest, pick: largestPick ? { ...largestPick, rule: 'largest' } : null, errors, skippedForCap: capped.size };
 }
 
 function renderIssueBody(pick, week, settings = DEFAULTS) {
   const prUrl = `https://github.com/${pick.repo}/pull/${pick.pr}`;
-  const prompt = `Second read of ${prUrl} at head ${pick.headSha}. Its formal review (${pick.artifact}) recorded no findings: "${pick.statement.replace(/"/g, "'")}". Review the whole diff from the angle: correctness and spec, the angle a formal review owns. Return findings with file:line, severity and category, or one line saying you agree.`;
+  const largest = pick.rule === 'largest';
+  const said = (largest ? pick.summary : pick.statement).replace(/"/g, "'");
+  const recorded = largest ? `recorded ${pick.findings} finding(s): "${said}"` : `recorded no findings: "${said}"`;
+  const prompt = `Second read of ${prUrl} at head ${pick.headSha}. Its formal review (${pick.artifact}) ${recorded}. Review the whole diff from the angle: correctness and spec, the angle a formal review owns. Return findings with file:line, severity and category, or one line saying you agree.`;
   return [
-    `Weekly reviewer audit (fleet #132, spec #91) for ${week.label}: one zero-finding formal review on a diff over ${settings.minChangedLines} changed lines, picked for an independent opus second read. The pick is the largest such diff not already read.`,
+    largest
+      ? `Weekly reviewer audit (fleet #132, spec #91) for ${week.label}: no zero-finding formal review over ${settings.minChangedLines} changed lines qualified that week, so the pick is the largest reviewed diff, for an independent opus second read.`
+      : `Weekly reviewer audit (fleet #132, spec #91) for ${week.label}: one zero-finding formal review on a diff over ${settings.minChangedLines} changed lines, picked for an independent opus second read. The pick is the largest such diff not already read.`,
     '',
     `- PR: ${prUrl} (${pick.recordId})`,
     `- Diff size: ${pick.changedLines} changed lines (${pick.additions} additions, ${pick.deletions} deletions, ${pick.changedFiles} files)`,
     `- First reviewer: ${pick.reviewer}, at ${pick.reviewedAt}, head ${pick.headSha}`,
     `- Artifact: ${pick.artifact}`,
-    `- The first review's statement: ${pick.statement}`,
+    largest ? `- The first review's findings (${pick.findings}): ${pick.summary}` : `- The first review's statement: ${pick.statement}`,
     '',
     '## Run the read (Cory\'s session)',
     '',
@@ -159,16 +187,18 @@ function fileSecondRead({ root, now, gh = defaultGh, dryRun = false } = {}) {
   if (already) return { outcome: 'already-picked', week, pick: already, message: `second read for ${week.label} already filed: ${already.issueUrl || already.artifact}` };
   const selection = selectSecondRead({ root: base, now: at, gh });
   if (!selection.pick) {
-    return { outcome: 'no-candidate', week, candidates: selection.candidates, errors: selection.errors, skippedForCap: selection.skippedForCap, message: `no zero-finding formal review on a diff over ${selection.settings.minChangedLines} changed lines in ${week.label}; nothing filed` };
+    return { outcome: 'no-candidate', week, candidates: selection.candidates, errors: selection.errors, skippedForCap: selection.skippedForCap, message: `no zero-finding formal review on a diff over ${selection.settings.minChangedLines} changed lines in ${week.label}, and no reviewed diff over ${selection.settings.minChangedLines} changed lines to fall back on; nothing filed` };
   }
   const { pick, settings } = selection;
-  const title = `Second read: PR #${pick.pr} (${pick.tenant}), zero-finding review on ${pick.changedLines} changed lines, week ${week.label}`;
+  const title = pick.rule === 'largest'
+    ? `Second read: PR #${pick.pr} (${pick.tenant}), the week's largest reviewed diff (${pick.changedLines} changed lines, ${pick.findings} findings), week ${week.label}`
+    : `Second read: PR #${pick.pr} (${pick.tenant}), zero-finding review on ${pick.changedLines} changed lines, week ${week.label}`;
   const body = renderIssueBody(pick, week, settings);
   if (dryRun) return { outcome: 'would-file', week, pick, candidates: selection.candidates, errors: selection.errors, skippedForCap: selection.skippedForCap, title, body };
   gh(['label', 'create', settings.label, '-R', settings.repo, '--color', '5319E7', '--description', 'Weekly opus second read of a zero-finding review (fleet #132)', '--force']);
   const url = String(gh(['issue', 'create', '-R', settings.repo, '--title', title, '--label', settings.label, '--body', body])).trim().split(/\r?\n/).pop();
   const number = Number((url.match(/\/issues\/(\d+)$/) || [])[1]) || null;
-  appendPick(base, { week: week.label, at, recordId: pick.recordId, tenant: pick.tenant, pr: pick.pr, changedLines: pick.changedLines, reviewer: pick.reviewer, artifact: pick.artifact, issueUrl: url, issueNumber: number });
+  appendPick(base, { week: week.label, at, recordId: pick.recordId, tenant: pick.tenant, pr: pick.pr, changedLines: pick.changedLines, reviewer: pick.reviewer, artifact: pick.artifact, rule: pick.rule, findings: pick.findings, issueUrl: url, issueNumber: number });
   return { outcome: 'filed', week, pick, candidates: selection.candidates, errors: selection.errors, skippedForCap: selection.skippedForCap, issue: { url, number } };
 }
 
@@ -186,7 +216,7 @@ function cli(argv) {
 if (require.main === module) {
   try {
     const result = cli(process.argv.slice(2));
-    process.stdout.write(`${JSON.stringify({ outcome: result.outcome, week: result.week.label, pr: result.pick?.pr ?? null, changedLines: result.pick?.changedLines ?? null, issue: result.issue?.url || result.pick?.issueUrl || null, candidates: (result.candidates || []).length, skippedForCap: result.skippedForCap || 0, errors: (result.errors || []).map((e) => `${e.recordId} PR ${e.pr}: ${e.error}`), message: result.message || null })}\n`);
+    process.stdout.write(`${JSON.stringify({ outcome: result.outcome, week: result.week.label, pr: result.pick?.pr ?? null, changedLines: result.pick?.changedLines ?? null, rule: result.pick?.rule ?? null, findings: result.pick?.findings ?? null, issue: result.issue?.url || result.pick?.issueUrl || null, candidates: (result.candidates || []).length, skippedForCap: result.skippedForCap || 0, errors: (result.errors || []).map((e) => `${e.recordId} PR ${e.pr}: ${e.error}`), message: result.message || null })}\n`);
   } catch (error) {
     process.stderr.write(`${JSON.stringify({ code: error.code || 'ERROR', message: String(error.message || error) })}\n`);
     process.exitCode = error.code === 'USAGE' ? 2 : 1;
