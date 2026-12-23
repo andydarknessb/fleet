@@ -117,10 +117,10 @@ test('M5 cli: sync --check exits 1 out of sync and 0 after sync; a bad index exi
   assert.match(report.error, /"opus"/);
 });
 
-// The five role files the fleet launches from their model: line alone, each with the family its id comes from.
+// The five role files whose frontmatter must mirror the index, each with the family its id comes from.
 const ROLE_FAMILY = { arbiter: 'opus', 'project-lead': 'sonnet', principal: 'sonnet', 'code-reviewer': 'sonnet', 'qa-reviewer': 'sonnet' };
 
-// Every way a launched role file can disagree with the index: missing or BOM-led, no frontmatter block, not exactly one model: line
+// Every way one of the five role files can disagree with the index: missing or BOM-led, no frontmatter block, not exactly one model: line
 // in that block, or that line not exactly `model: <the index's id for its family>` (a trailing CR is allowed). Empty when all five agree.
 function roleFileProblems(root) {
   const index = models.readIndex(root);
@@ -159,7 +159,7 @@ test('M6 repo guard: the repo index is valid and each of the five role files hol
   const index = JSON.parse(fs.readFileSync(path.join(REPO, 'config', 'models.json'), 'utf8'));
   assert.deepEqual(models.readIndex(REPO), { opus: index.opus, sonnet: index.sonnet });
   assert.deepEqual(models.syncRoleFiles(REPO, { check: true }), [], 'a stale exact id: run node bin/models.js sync');
-  assert.deepEqual(roleFileProblems(REPO), [], 'a launched role file must hold exactly one model: line, equal to its family id in config/models.json');
+  assert.deepEqual(roleFileProblems(REPO), [], 'a role file must hold exactly one model: line in its frontmatter, equal to its family id in config/models.json');
 });
 
 test('M6 guard fails for each way a role file can disagree with the index, and passes for the untouched mirror', () => {
@@ -177,4 +177,25 @@ test('M6 guard fails for each way a role file can disagree with the index, and p
     const problems = roleFileProblems(mirrorRoot({ [role]: mutate }));
     assert.ok(problems.some((p) => p.startsWith(`agents/${role}.md `)), `${label} must fail the guard on agents/${role}.md (got: ${JSON.stringify(problems)})`);
   }
+});
+
+// True when the "opus" and "sonnet" entries of the raw index text sit on lines at least two apart (a blank line between them).
+function entriesApart(text) {
+  const lines = text.split(/\r?\n/);
+  const at = (key) => lines.findIndex((line) => new RegExp(`^\\s*"${key}":`).test(line));
+  const opus = at('opus');
+  const sonnet = at('sonnet');
+  return opus >= 0 && sonnet >= 0 && Math.abs(sonnet - opus) >= 2;
+}
+
+test('M7 config/models.json keeps the opus and sonnet entries apart, so two bump pull requests merge without a conflict', () => {
+  assert.equal(entriesApart(fs.readFileSync(path.join(REPO, 'config', 'models.json'), 'utf8')), true, 'an empty line must sit between the "opus" and "sonnet" entries of config/models.json');
+});
+
+test('M7 the entries check fails on adjacent entries and passes with a blank line between them', () => {
+  const adjacent = '{\n  "$comment": "x",\n  "opus": "claude-opus-5-6",\n  "sonnet": "claude-sonnet-5-6"\n}\n';
+  const apart = '{\n  "$comment": "x",\n  "opus": "claude-opus-5-6",\n\n  "sonnet": "claude-sonnet-5-6"\n}\n';
+  assert.equal(entriesApart(adjacent), false, 'adjacent entries are refused');
+  assert.equal(entriesApart(apart), true, 'a blank line between the entries is accepted');
+  assert.equal(entriesApart('{ "opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6" }'), false, 'both entries on one line are refused');
 });

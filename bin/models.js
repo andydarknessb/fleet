@@ -2,7 +2,7 @@
 // Fleet #477: the default model id per family (opus, sonnet) lives in config/models.json. Resolve-LaunchModel (bin/_common.ps1)
 // reads it for a launch with no -Model. syncRoleFiles rewrites a role file's model: line when it holds an exact id, to the index's
 // id for that id's family; it does not create or repair a line that is missing or not an exact id. tests/models.tests.js (M6) pins
-// each of the five launched role files to its family's id. Haiku is not here: its pin is $script:IcHaikuPin in bin/_common.ps1.
+// each of the five role files, whose frontmatter must mirror the index, to its family's id. Haiku is not here: its pin is $script:IcHaikuPin in bin/_common.ps1.
 // Scripts only, no model turns (ADR 0004).
 
 const fs = require('node:fs');

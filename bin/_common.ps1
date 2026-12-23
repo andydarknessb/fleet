@@ -349,12 +349,6 @@ function Resolve-LaunchModel {
     if ($id -cmatch ('^claude-' + $family + '-([0-9]{1,2})-([0-9]{1,2})\z')) { $token = "$family-$($Matches[1]).$($Matches[2])" }
     return [pscustomobject]@{ token = "$token"; id = "$id" }
   }
-  # A row that records its family's current default token (opus-9.1 once the index holds claude-opus-9-1) is held to that default's id, as a
-  # row with no model is, so the same row behaves the same before and after a bump. Explicit tokens are unaffected (their ids are the same).
-  if ($family -and $Model) {
-    $current = Resolve-LaunchModel -Role $Role -Model ''
-    if ($Model -ceq $current.token) { return $current }
-  }
   $id = if (-not $Model) { '' } elseif ($script:LaunchModelPins.ContainsKey($Model)) { $script:LaunchModelPins[$Model] } else { $Model }
   return [pscustomobject]@{ token = "$Model"; id = "$id" }
 }
