@@ -316,27 +316,39 @@ function Get-JobState { param($Id) Read-Json "$env:USERPROFILE\.claude\jobs\$Id\
 function Test-PermissionPromptNeeds { param([string]$Needs) return ("$Needs" -cmatch '^approve [A-Za-z][\w-]*(\([^)]*\))?: ') }
 # The --model and --effort a launch passes today, in one place (fleet #121): launch.ps1
 # builds its command from these, and sentinel-check.ps1 compares a daemon job's frozen
-# respawnFlags against them before `claude respawn` replays that job. 'opus' pins Opus 4.8
+# respawnFlags against them before `claude respawn` replays that job. The defaults are not in this table: a launch with no -Model takes its
+# family's id from config/models.json (fleet #477), or from the role file's model: line when the index gives no exact id for that family. The table holds the explicit -Model tokens. 'opus' pins Opus 4.8
 # for an explicit -Model only; 'fable' likewise (the Arbiter left Fable 2026-10-20; the
-# Principal held it under ADR 0011 and moved to opus-5.5). 'opus-5.6' is the arbiter's default
-# and 'sonnet-5.6' the project lead's and the principal's (owner ruling 2026-12-23, fleet #476;
+# Principal held it under ADR 0011 and moved to opus-5.5). 'opus-5.6' and 'sonnet-5.6' pin Opus 5.6 and Sonnet 5.6 (the defaults of owner ruling 2026-12-23, fleet #476;
 # ADR 0017 amendment of that date). Before that, 'opus-5.5' was the arbiter's default (ADR 0017;
 # the principal's until fleet #385) and 'sonnet-5.5' the project-lead default (owner ruling
 # 2026-10-26; Opus 5.5 from 2026-09-23 until then) and the principal's (owner ruling 2026-11-06,
 # fleet #385). 'opus-5.5' and 'sonnet-5.5' remain as explicit overrides. A principal, arbiter or
-# lead with no -Model gets its pin.
+# lead with no -Model gets its family's default id.
 # Every IC runs Claude Haiku 5.5, pinned (owner ruling 2026-10-30, fleet #350), with or without
 # -Model: launch.ps1 refuses any other IC model before it gets here. The sonnet pin that
 # covered ICs before #350 went with the sonnet IC tier; the project lead's and the principal's
-# pins are sonnet-5.6 since fleet #476.
+# pins were sonnet-5.6 from fleet #476 and are the index's sonnet id since fleet #477.
 $script:LaunchModelPins = @{ opus = 'claude-opus-4-8'; fable = 'claude-fable-5-1'; 'opus-5.5' = 'claude-opus-5-5'; 'sonnet-5.5' = 'claude-sonnet-5-5'; 'opus-5.6' = 'claude-opus-5-6'; 'sonnet-5.6' = 'claude-sonnet-5-6' }
 $script:IcHaikuPin = 'claude-haiku-5-5'
 function Resolve-LaunchModel {
   param([string]$Role, [string]$Model)
   if ($Role -eq 'ic') { return [pscustomobject]@{ token = 'haiku'; id = $script:IcHaikuPin } }
-  if (-not $Model -and $Role -eq 'principal') { $Model = 'sonnet-5.6' }
-  if (-not $Model -and $Role -eq 'arbiter') { $Model = 'opus-5.6' }
-  if (-not $Model -and $Role -eq 'project-lead') { $Model = 'sonnet-5.6' }
+  $family = switch ($Role) { 'arbiter' { 'opus' } 'principal' { 'sonnet' } 'project-lead' { 'sonnet' } default { '' } }
+  if (-not $Model -and $family) {
+    # fleet #477: the family's default id from config/models.json; unreadable, or not an exact id of the family, falls back to the role file's
+    # model: line, held to the same shape. Exact is case-sensitive, ASCII digits, and no trailing newline (the rule bin/models.js applies too).
+    $shape = '^claude-' + $family + '-[0-9]{1,2}(-[0-9]{1,2})?\z'
+    $id = ''
+    try { $id = "$((Read-Json "$FleetHome\config\models.json").$family)" } catch {}
+    if ($id -cnotmatch $shape) { $id = "$(Get-RoleModel $Role)" }
+    if ($id -cnotmatch $shape) { return [pscustomobject]@{ token = ''; id = '' } }
+    # The token is the id's short form: claude-opus-5-6 is opus-5.6, claude-opus-6 is opus-6.
+    $token = ''
+    if ($id -cmatch ('^claude-' + $family + '-([0-9]{1,2})\z')) { $token = "$family-$($Matches[1])" }
+    if ($id -cmatch ('^claude-' + $family + '-([0-9]{1,2})-([0-9]{1,2})\z')) { $token = "$family-$($Matches[1]).$($Matches[2])" }
+    return [pscustomobject]@{ token = "$token"; id = "$id" }
+  }
   $id = if (-not $Model) { '' } elseif ($script:LaunchModelPins.ContainsKey($Model)) { $script:LaunchModelPins[$Model] } else { $Model }
   return [pscustomobject]@{ token = "$Model"; id = "$id" }
 }
@@ -359,7 +371,8 @@ function Get-LaunchRoleEffort {
   return Get-RoleEffort $Role
 }
 function Get-RoleModel {
-  # The role file's `model:` alias (e.g. sonnet), or '' when it declares none.
+  # The first token after the first `model:` line anywhere in the role file, as written (an id, an alias such as sonnet,
+  # or a quoted value), or '' when there is none. Resolve-LaunchModel holds a family default to the id shape.
   param([string]$Role)
   $roleFile = "$FleetHome\agents\$Role.md"
   if (-not (Test-Path -LiteralPath $roleFile)) { return '' }
