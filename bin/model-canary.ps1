@@ -8,7 +8,7 @@
      pass as duplicate, with no probe.
   3. Probes the id through the fleet's CLI at each effort the family's roles use (agents/*.md effort:, plus each valid
      roleEffort a tenants/*.json sets for those roles): `claude -p --model <id> --effort <e> ...` from an empty scratch
-     directory, the prompt on stdin. A probe passes when it exits 0, is_error is false and modelUsage is keyed by <id>.
+     directory, the prompt on stdin. A probe passes when it exits 0, is_error is false, and modelUsage has <id> as its ONLY key (and at least one).
   4. Every probe passed: a PR from a detached worktree off <Remote>/<Branch>, branch fleet/model-<id>, that changes
      config/models.json and the model: line of that family's role files (`node bin/models.js sync`) and nothing else.
      Any probe failed: one issue, no branch. A failed step exits 2 and the other family is still tried.
@@ -48,7 +48,7 @@ $failOutcomes = @('claude-missing', 'gh-failed', 'worktree-failed', 'edit-failed
 
 # Secrets out, and PowerShell's own error decoration (the "At ... char:" line, the "+" lines, CategoryInfo, FullyQualifiedErrorId)
 # out: neither belongs in a detail, an issue or a page (review addendum E). Every detail, probe text and public body passes here.
-function Remove-Secret { param([string]$Text) $t = (@("$Text" -split "`n") | Where-Object { $_ -notmatch '^\s*At [A-Za-z]:\\|char:\d+|CategoryInfo|FullyQualifiedErrorId|^\s*\+|~{3,}|^\s*[A-Za-z]:\\.*\.ps1 : *$' }) -join "`n"; ($t -replace 'sk-[A-Za-z0-9_\-]{8,}', '<REDACTED>' -replace '(?i)(bearer|token|key)(["'':= ]+)[A-Za-z0-9_\-\.]{16,}', '$1$2<REDACTED>') }
+function Remove-Secret { param([string]$Text) $t = (@("$Text" -split "`n") | Where-Object { $_ -notmatch '^At [A-Za-z]:\\|^.*\.ps1:\d+ char:\d+\s*$|^\s*\+ (CategoryInfo|FullyQualifiedErrorId|~|\.\.\.)|^[A-Za-z]:\\.*\.ps1 : *$' }) -join "`n"; ($t -replace 'sk-[A-Za-z0-9_\-]{8,}', '<REDACTED>' -replace '(?i)(bearer|token|key)(["'':= ]+)[A-Za-z0-9_\-\.]{16,}', '$1$2<REDACTED>') }
 function Finish { param([string]$Outcome, [string]$Detail = $null, [int]$Code = 0)
   Remove-Item -LiteralPath $scratchOut -Recurse -Force -ErrorAction SilentlyContinue
   $result.outcome = $Outcome
@@ -65,7 +65,15 @@ function Exe { param([string]$Exe, [string[]]$ArgList, [string]$Dir = $null)
   return (@($out | ForEach-Object { "$_" }) -join "`n").Trim()
 }
 # ConvertFrom-Json hands a JSON array on as one object (PS 5.1): enumerate it, so each row is read on its own (review item 4).
-function Read-Rows { param([string]$Text) $rows = $null; try { $rows = $Text | ConvertFrom-Json } catch {}; return ,@($rows | ForEach-Object { $_ }) }
+# gh's answer as rows: a JSON array of objects. Output that is empty, or is not a JSON array, is $null, so the caller reports gh-failed
+# (review round 2 item 2); a null element is dropped. ConvertFrom-Json hands an array on as one object, hence the enumeration.
+function Read-Rows { param([string]$Text)
+  $t = "$Text".Trim()
+  if (-not $t.StartsWith('[')) { return $null }
+  $rows = $null
+  try { $rows = $t | ConvertFrom-Json } catch { return $null }
+  return ,@($rows | ForEach-Object { $_ } | Where-Object { $null -ne $_ })
+}
 function Last-Json { param([string]$Text) $lines = @("$Text" -split "`n"); for ($i = $lines.Count - 1; $i -ge 0; $i--) { try { $o = $lines[$i] | ConvertFrom-Json; if ($o -is [pscustomobject]) { return $o } } catch {} }; return $null }
 
 # The family of an exact opus or sonnet id, or '' (haiku and every other id is never proposed).
@@ -129,18 +137,25 @@ function Get-ProbeTable { param($Probes)
   return ($rows -join "`n")
 }
 
-# Remove-Secret, then at most 200 characters: what a probe puts in a public issue (review item 7).
-# What goes into a public issue or PR: no secret, the profile path as ~ (both slash forms), at most 20,000 characters (GitHub allows 65,536).
+# The user's profile path in every form a tool prints it, each as ~: C:\Users\Cory, C:/Users/Cory, and the doubled backslashes of a Node error
+# (C:\\Users\\Cory) (review round 2 item 4).
+function Replace-ProfilePath { param([string]$Text)
+  $t = "$Text"
+  foreach ($form in @($env:USERPROFILE, ($env:USERPROFILE -replace '\\', '/'), ($env:USERPROFILE -replace '\\', '\\'))) { if ($form) { $t = [regex]::Replace($t, [regex]::Escape($form), '~', [Text.RegularExpressions.RegexOptions]::IgnoreCase) } }
+  return $t
+}
+# What goes into a public issue or PR: no secret, the profile path as ~ (every form, see Replace-ProfilePath), at most 20,000 characters (GitHub allows 65,536).
 function Get-PublicBody { param([string]$Text)
   $t = Remove-Secret $Text
-  foreach ($form in @($env:USERPROFILE, ($env:USERPROFILE -replace '\\', '/'))) { if ($form) { $t = [regex]::Replace($t, [regex]::Escape($form), '~', [Text.RegularExpressions.RegexOptions]::IgnoreCase) } }
+  $t = Replace-ProfilePath $t
   if ($t.Length -gt 20000) { $t = $t.Substring(0, 20000) + "`n`n(truncated)" }
   return $t
 }
-function Cap-Text { param([string]$Text, [int]$Max = 200) $t = Remove-Secret $Text; if ($t.Length -gt $Max) { $t.Substring(0, $Max) } else { $t } }
+# Remove-Secret, the profile path as ~, then at most $Max characters: what a probe prints into a public issue (review item 7, addendum 8).
+function Cap-Text { param([string]$Text, [int]$Max = 200) $t = Replace-ProfilePath (Remove-Secret $Text); if ($t.Length -gt $Max) { $t.Substring(0, $Max) } else { $t } }
 # shortcut: the probe proves the id answers under its own name at each effort, not that tools and hooks work on it (bin/cli-canary.ps1 proves those per CLI); upgrade if a model release ever breaks a tool call.
 # One probe from an empty scratch directory, bounded by -ProbeTimeoutSec. Passes when it exits 0, is_error is false and
-# modelUsage is keyed by the id, exactly. A probe that had to be killed reports the timeout and nothing else.
+# modelUsage has the id as its ONLY key. A probe that had to be killed reports the timeout and nothing else.
 function Invoke-ModelProbe { param([string]$Model, [string]$Effort)
   $n = [guid]::NewGuid().ToString('N').Substring(0, 8)
   $p = [ordered]@{ effort = $Effort; pass = $false; exitCode = $null; isError = $null; modelUsage = @(); costUsd = $null; result = ''; why = '' }
@@ -176,6 +191,8 @@ function Invoke-ModelProbe { param([string]$Model, [string]$Effort)
       if (-not @($p.modelUsage | Where-Object { $_ }).Count) { $why += 'no modelUsage' }
       elseif ($others.Count) { $why += "modelUsage keyed by $($others -join ', '), not only by $Model" }
     } else {
+      # addendum 8: what the CLI did print is the result text, redacted and capped like the rest
+      $p.result = Cap-Text "$(Get-Content -LiteralPath $outPath -Raw -ErrorAction SilentlyContinue)".Trim()
       $err = Cap-Text "$(Get-Content -LiteralPath $errPath -Raw -ErrorAction SilentlyContinue)".Trim()
       $why += 'no JSON line on stdout' + $(if ($err) { "; stderr: $err" } else { '' })
     }
@@ -185,13 +202,27 @@ function Invoke-ModelProbe { param([string]$Model, [string]$Effort)
   return $p
 }
 
-# The guard's own PR call, reused before a delete and after a failed create: every PR on the head by the canary's identity, in the
-# state asked for. $null when gh fails, so a failed check never reads as 'none' and never leads to a delete.
-function Get-HeadPrs { param([string]$PrBranch, [string]$State = 'all', [string]$Fields = 'number,state')
-  $o = Exe $GhExe (@('pr', 'list', '--state', $State, '--author', '@me', '--head', $PrBranch, '--json', $Fields) + $ghRepo)
+# The guard's PR call, reused before a delete and after a failed create: gh's exact head query, not the author search (which lags and
+# matches head prefixes), with isCrossRepository. Only rows from this repository count: a branch here is pushed by someone with write
+# access, while a pull request from a fork has the same head name (review round 2 item 1). $null when gh fails.
+function Get-HeadPrs { param([string]$PrBranch, [string]$State = 'all')
+  $o = Exe $GhExe (@('pr', 'list', '--state', $State, '--head', $PrBranch, '--json', 'number,state,url,isCrossRepository') + $ghRepo)
   if ($script:exeExit -ne 0) { return $null }
   $rows = Read-Rows $o
-  return ,$rows
+  if ($null -eq $rows) { $script:exeErr = 'gh printed no JSON array'; return $null }
+  return ,@($rows | Where-Object { $_.isCrossRepository -eq $false })
+}
+# master's id for the family, read from <Remote>/<Branch>:config/models.json after a fetch (review round 2 item 3). $null when the fetch, the
+# read or the parse fails: the worktree step reports that, as it did before this check existed.
+function Get-MasterHeld { param([string]$Family)
+  $null = Exe $GitExe @('fetch', '--quiet', $Remote, $Branch) $FleetHome
+  if ($script:exeExit -ne 0) { return $null }
+  $shown = Exe $GitExe @('show', "$($Remote)/$($Branch):config/models.json") $FleetHome
+  if ($script:exeExit -ne 0) { return $null }
+  $held = ''
+  try { $held = "$((ConvertFrom-Json $shown).($Family))" } catch { return $null }
+  if ((Get-IdFamily $held) -ne $Family) { return $null }
+  return $held
 }
 function Open-ModelIssue { param($Fam, $Failed)
   $cliVersion = Get-CliVersion
@@ -283,8 +314,8 @@ function Open-ModelPr { param($Fam, $Roles)
     if ($script:exeExit -ne 0) {
       $ghErr = "$script:exeErr $prOut"
       # gh can create the PR and then fail (a timeout, a 502): an open PR on the head is the proposal, so its branch stays (review item 5b)
-      $open = Get-HeadPrs $prBranch 'open' 'number,state,url'
-      if ($null -eq $open) { $Fam.outcome = 'pr-failed'; $Fam.detail = "gh pr create failed and checking for its PR failed too, so the branch is kept: $ghErr"; return }
+      $open = Get-HeadPrs $prBranch 'open'
+      if ($null -eq $open) { $Fam.outcome = 'gh-failed'; $Fam.detail = "gh pr create failed and checking for its PR failed too, so the branch is kept: $ghErr"; return }
       if ($open.Count) { $Fam.pr = "$($open[0].url)"; $Fam.outcome = 'pr-opened'; $Fam.detail = "gh pr create reported an error ($ghErr), but PR #$($open[0].number) is open"; return }
       $null = Exe $GitExe @('push', '--quiet', $Remote, '--delete', $prBranch) $FleetHome
       $Fam.outcome = 'pr-failed'; $Fam.detail = "gh pr create failed: $ghErr"; return
@@ -306,11 +337,15 @@ function Invoke-Family { param($Fam, $Roles)
   $issues = Exe $GhExe (@('issue', 'list', '--state', 'open', '--search', "model-canary $($Fam.to) in:title author:@me", '--json', 'number,title') + $ghRepo)
   if ($script:exeExit -ne 0) { $Fam.outcome = 'gh-failed'; $Fam.detail = "gh issue list failed: $script:exeErr"; return }
   $pr = $prs
-  # a title is read on its own, and the id ends where a digit, a hyphen or a dot-digit does not (claude-opus-6 is not claude-opus-6-1)
+  # a title is read on its own. The id must not be followed by a digit or a hyphen, so claude-opus-6 does not match claude-opus-6-1; what follows a dot is not checked.
   $issueRows = Read-Rows $issues
+  if ($null -eq $issueRows) { $Fam.outcome = 'gh-failed'; $Fam.detail = 'gh issue list printed no JSON array'; return }
   $dupIssue = @($issueRows | Where-Object { "$($_.title)" -match ('model-canary.*' + [regex]::Escape($Fam.to) + '(?![\d-])') })
   if ($pr.Count) { $Fam.outcome = 'duplicate'; $Fam.detail = "PR #$($pr[0].number) on $prBranch is $($pr[0].state)"; return }
   if ($dupIssue.Count) { $Fam.outcome = 'duplicate'; $Fam.detail = "open issue #$($dupIssue[0].number) names model-canary and $($Fam.to)"; return }
+  # review round 2 item 3: master already holds the page's id, or a newer one, for this family: current, before any probe (a dry run too)
+  $masterHeld = Get-MasterHeld $Fam.family
+  if ($masterHeld -and (Compare-ModelIds $masterHeld $Fam.to) -ge 0) { $Fam.outcome = 'current'; $Fam.detail = "master already holds $masterHeld"; return }
   if (-not $ClaudeExe) { try { $script:ClaudeExe = Resolve-ClaudeCli } catch { $Fam.outcome = 'claude-missing'; $Fam.detail = "$($_.Exception.Message)"; return } }
   $probes = @()
   foreach ($effort in @(Get-FamilyEfforts $Fam.family $Roles)) { $probes += ,(Invoke-ModelProbe $Fam.to $effort) }

@@ -52,9 +52,12 @@ if ($args[0] -eq 'pr' -and $args[1] -eq 'list') {
     $n++; Set-Content -LiteralPath "$d\pr-all-count.txt" -Value $n
     $file = if ($n -gt 1 -and (Test-Path "$d\prs-later.json")) { "$d\prs-later.json" } else { "$d\prs.json" }
   }
+  # pr-raw-<state>.txt answers that list verbatim (empty or not JSON: the canary must fail safe, review round 2 item 2)
+  if (Test-Path "$d\pr-raw-$state.txt") { Get-Content "$d\pr-raw-$state.txt" -Raw; exit 0 }
   if (Test-Path $file) { Get-Content $file -Raw } else { '[]' }
   exit 0
 }
+if ($args[1] -eq 'list' -and (Test-Path "$d\issue-raw.txt")) { Get-Content "$d\issue-raw.txt" -Raw; exit 0 }
 if ($args[1] -eq 'list') { $f = "$d\$($args[0])s.json"; if (Test-Path $f) { Get-Content $f -Raw } else { '[]' }; exit 0 }
 "https://example.invalid/$($args[0])/1"
 exit 0
@@ -210,7 +213,10 @@ try {
   Assert-True ($r.outcome -eq 'pr-opened' -and $r.exit -eq 0) "opus-pass: got $($r.outcome) exit $($r.exit) $($r.detail)"
   Assert-Fake-Happy $f 'opus-pass'
   Assert-Gh-Cwd $f 'opus-pass'
-  Has-Argv $f 'pr list --state all --author @me --head fleet/model-claude-opus-5-7 --json number,state' 'opus-pass: the guard asks for every PR on the head, by the canary''s own identity'
+  # review round 2 item 1: the PR list is gh's exact head query, not the author search (which lags and matches head prefixes); each row
+  # says whether it comes from a fork, and only same-repository rows count
+  Has-Argv $f 'pr list --state all --head fleet/model-claude-opus-5-7 --json number,state,url,isCrossRepository' 'opus-pass: the guard asks gh for every PR on the exact head, with isCrossRepository'
+  Assert-True (-not ((Calls $f) -match 'pr list[^\r\n]*--author')) 'opus-pass: no pr list call carries --author (review round 2 item 1)'
   Has-Argv $f 'issue list --state open --search model-canary claude-opus-5-7 in:title author:@me --json number,title' 'opus-pass: the issue guard reads only the canary''s own issues'
   Has-Argv $f 'pr create --base master --head fleet/model-claude-opus-5-7 --title models: move opus to claude-opus-5-7 (canary probe passed) --body-file' 'opus-pass'
   $fam = (Family $r 'opus')[0]
@@ -382,9 +388,9 @@ try {
   # duplicates (review items 2 and 3): a PR on the head in any state, or an open issue of the canary's own naming the id, means no
   # probe runs; the guard's calls are pinned in argv
   foreach ($case in @(
-      @{ name = 'dup-open-pr'; prs = '[{"number":7,"state":"OPEN"}]'; detail = 'PR #7 on fleet/model-claude-opus-5-7 is OPEN' }
-      @{ name = 'dup-closed-pr'; prs = '[{"number":7,"state":"CLOSED"}]'; detail = 'PR #7 on fleet/model-claude-opus-5-7 is CLOSED' }
-      @{ name = 'dup-merged-pr'; prs = '[{"number":7,"state":"MERGED"}]'; detail = 'PR #7 on fleet/model-claude-opus-5-7 is MERGED' }
+      @{ name = 'dup-open-pr'; prs = '[{"number":7,"state":"OPEN","url":"https://example.invalid/pr/7","isCrossRepository":false}]'; detail = 'PR #7 on fleet/model-claude-opus-5-7 is OPEN' }
+      @{ name = 'dup-closed-pr'; prs = '[{"number":7,"state":"CLOSED","url":"https://example.invalid/pr/7","isCrossRepository":false}]'; detail = 'PR #7 on fleet/model-claude-opus-5-7 is CLOSED' }
+      @{ name = 'dup-merged-pr'; prs = '[{"number":7,"state":"MERGED","url":"https://example.invalid/pr/7","isCrossRepository":false}]'; detail = 'PR #7 on fleet/model-claude-opus-5-7 is MERGED' }
       @{ name = 'dup-issue'; issues = '[{"number":8,"title":"model-canary: claude-opus-5-7 failed the probe"}]'; detail = 'open issue #8 names model-canary and claude-opus-5-7' })) {
     $f = New-Fixture $case.name -Page 'claude-opus-5-7 claude-sonnet-5-6'
     if ($case.prs) { Write-Utf8 "$($f.fake)\prs.json" $case.prs }
@@ -393,7 +399,7 @@ try {
     Assert-True ($r.outcome -eq 'duplicate' -and $r.exit -eq 0) "$($case.name): got $($r.outcome) exit $($r.exit)"
     Assert-True ((Family $r 'opus')[0].detail -eq $case.detail) "$($case.name): detail '$((Family $r 'opus')[0].detail)'"
     Assert-Gh-Cwd $f $case.name
-    Has-Argv $f 'pr list --state all --author @me --head fleet/model-claude-opus-5-7 --json number,state' $case.name
+    Has-Argv $f 'pr list --state all --head fleet/model-claude-opus-5-7 --json number,state,url,isCrossRepository' $case.name
     Has-Argv $f 'issue list --state open --search model-canary claude-opus-5-7 in:title author:@me --json number,title' $case.name
     No-Claude $f $case.name
     No-Gh-Write $f $case.name
@@ -421,7 +427,7 @@ try {
   # appears before the delete (an overlapping run) is a duplicate and is not deleted
   $f = New-Fixture 'pr-create-error-open' -Page 'claude-opus-5-7 claude-sonnet-5-6'
   Write-Utf8 "$($f.fake)\fail.txt" 'pr create claude-opus-5-7'
-  Write-Utf8 "$($f.fake)\prs-open.json" '[{"number":12,"state":"OPEN","url":"https://example.invalid/pr/12"}]'
+  Write-Utf8 "$($f.fake)\prs-open.json" '[{"number":12,"state":"OPEN","url":"https://example.invalid/pr/12","isCrossRepository":false}]'
   Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
   $r = Run $f
   Assert-True ($r.outcome -eq 'pr-opened' -and $r.exit -eq 0) "pr-create-error-open: an open PR after a create error is pr-opened, got $($r.outcome) exit $($r.exit) '$($r.detail)'"
@@ -429,13 +435,43 @@ try {
   Assert-True ((Branches $f) -match 'fleet/model-claude-opus-5-7') 'pr-create-error-open: the branch stays'
   $f = New-Fixture 'stale-late-pr' -Page 'claude-opus-5-7 claude-sonnet-5-6'
   Seed-Stale $f
-  Write-Utf8 "$($f.fake)\prs-later.json" '[{"number":13,"state":"OPEN"}]'
+  Write-Utf8 "$($f.fake)\prs-later.json" '[{"number":13,"state":"OPEN","url":"https://example.invalid/pr/13","isCrossRepository":false}]'
   Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
   $r = Run $f
   Assert-True ($r.outcome -eq 'duplicate' -and $r.exit -eq 0) "stale-late-pr: a PR on the head by the re-check is a duplicate, got $($r.outcome) exit $($r.exit) '$($r.detail)'"
   Assert-True ((Family $r 'opus')[0].detail -match 'PR #13') "stale-late-pr: the detail names the PR, got '$((Family $r 'opus')[0].detail)'"
   Assert-True ((G $f.origin show 'fleet/model-claude-opus-5-7:stale.txt') -eq 'diverged') 'stale-late-pr: the stale branch is kept, not deleted'
   Assert-True ((Calls $f) -notmatch 'pr create') 'stale-late-pr: no PR is opened'
+
+  # review round 2 item 1: a pull request from a fork has the same head name but is not this repository's: it does not mark the id
+  $f = New-Fixture 'fork-pr-same-head' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  Write-Utf8 "$($f.fake)\prs.json" '[{"number":21,"state":"OPEN","url":"https://example.invalid/pr/21","isCrossRepository":true}]'
+  Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
+  $r = Run $f
+  Assert-True ($r.outcome -eq 'pr-opened' -and $r.exit -eq 0) "fork-pr-same-head: a fork's PR on the same head name does not block, got $($r.outcome) '$($r.detail)'"
+
+  # review round 2 item 2: a list that prints nothing, or not a JSON array, is gh-failed at every call site: never a row, never a duplicate
+  foreach ($raw in @(@{ name = 'guard-empty'; text = '' }, @{ name = 'guard-not-json'; text = 'not json' })) {
+    $f = New-Fixture $raw.name -Page 'claude-opus-5-7 claude-sonnet-5-6'
+    Write-Utf8 "$($f.fake)\pr-raw-all.txt" $raw.text
+    $r = Run $f
+    Assert-True ($r.outcome -eq 'gh-failed' -and $r.exit -eq 2 -and (Family $r 'opus')[0].detail -match 'printed no JSON array') "$($raw.name): the guard list is gh-failed, got $($r.outcome) exit $($r.exit) '$((Family $r 'opus')[0].detail)'"
+    No-Claude $f $raw.name
+  }
+  foreach ($raw in @(@{ name = 'after-create-empty'; text = '' }, @{ name = 'after-create-not-json'; text = 'not json' })) {
+    $f = New-Fixture $raw.name -Page 'claude-opus-5-7 claude-sonnet-5-6'
+    Write-Utf8 "$($f.fake)\fail.txt" 'pr create claude-opus-5-7'
+    Write-Utf8 "$($f.fake)\pr-raw-open.txt" $raw.text
+    Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
+    $r = Run $f
+    Assert-True ($r.outcome -eq 'gh-failed' -and $r.exit -eq 2) "$($raw.name): an unreadable check after a failed create is gh-failed, got $($r.outcome) exit $($r.exit)"
+    Assert-True ((Branches $f) -match 'fleet/model-claude-opus-5-7') "$($raw.name): the pushed branch is kept, not deleted"
+  }
+  $f = New-Fixture 'issue-list-empty' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  Write-Utf8 "$($f.fake)\issue-raw.txt" ''
+  $r = Run $f
+  Assert-True ($r.outcome -eq 'gh-failed' -and $r.exit -eq 2 -and (Family $r 'opus')[0].detail -match 'printed no JSON array') "issue-list-empty: the issue list is gh-failed, got $($r.outcome) exit $($r.exit) '$((Family $r 'opus')[0].detail)'"
+  No-Claude $f 'issue-list-empty'
 
   # dry runs: probes run, nothing is pushed or written to gh
   $f = New-Fixture 'dry-pass' -Page 'claude-opus-5-7 claude-sonnet-5-6'
@@ -589,6 +625,49 @@ exit 0
   Assert-True ($indexDiff -match '(?m)^-.*"opus": "claude-opus-5-5"' -and $indexDiff -match '(?m)^\+.*"opus": "claude-opus-5-7"') "master-older: the PR replaces master's own 5-5 with 5-7, diff was: $indexDiff"
   Assert-True ((Family $r 'opus')[0].from -eq 'claude-opus-5-5') "master-older: the from is master's id, got $((Family $r 'opus')[0].from)"
 
+  # review round 2 item 3: master already holds the page's id: current before any probe, a dry run included
+  $f = New-Fixture 'master-holds-no-probe' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  Push-Master-Index $f (Index-Text 'claude-opus-5-7' 'claude-sonnet-5-6')
+  Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
+  $r = Run $f
+  Assert-True ($r.outcome -eq 'current' -and $r.exit -eq 0 -and (Family $r 'opus')[0].detail -eq 'master already holds claude-opus-5-7') "master-holds-no-probe: got $($r.outcome) exit $($r.exit) '$((Family $r 'opus')[0].detail)'"
+  No-Claude $f 'master-holds-no-probe'
+  $f = New-Fixture 'master-holds-dry' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  Push-Master-Index $f (Index-Text 'claude-opus-5-7' 'claude-sonnet-5-6')
+  Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
+  $r = Run $f -DryRun
+  Assert-True ($r.outcome -eq 'current' -and $r.exit -eq 0) "master-holds-dry: a dry run says current, got $($r.outcome) exit $($r.exit)"
+  No-Claude $f 'master-holds-dry'
+  # master behind the checkout's index: the probe runs, then the PR replaces master's own value (review round 2 item 3)
+  $f = New-Fixture 'master-older-probe' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  Push-Master-Index $f (Index-Text 'claude-opus-5-5' 'claude-sonnet-5-6')
+  Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
+  $r = Run $f
+  Assert-True ($r.outcome -eq 'pr-opened' -and @(Claude-Calls $f).Count -eq 1) "master-older-probe: the probe runs once before the PR, got $($r.outcome) with $(@(Claude-Calls $f).Count) probes"
+
+  # review round 2 item 4: a Node error prints the profile path with doubled backslashes; no form of it reaches a public body
+  $f = New-Fixture 'doubled-path' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  Write-Utf8 "$($f.fake)\stderr-claude-opus-5-7-xhigh.txt" ('Error: cannot read ' + ($env:USERPROFILE -replace '\\', '\\') + '\\.claude\\notes.txt')
+  Set-Answer $f -Model claude-opus-5-7 -Effort xhigh -Text 'nojson' -Exit 1
+  $r = Run $f
+  $ib = Body-Of $f 'issue'
+  Assert-True ($r.outcome -eq 'issue-filed' -and -not $ib.Contains('Cory') -and $ib.Contains('~\\.claude\\notes.txt')) "doubled-path: the doubled profile path is ~ in the issue, got $($r.outcome) '$($ib.Substring(0, [Math]::Min(400, $ib.Length)))'"
+
+  # review round 2 item 5: only PowerShell's own decoration goes; a message that happens to contain "char:5" or "+ 2 more" survives
+  $f = New-Fixture 'decoration-narrow' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  Write-Utf8 "$($f.fake)\stderr-claude-opus-5-7-xhigh.txt" "Expected a value, expected char:5 here`n+ 2 more`nAt C:\Users\Cory\fleet\bin\x.ps1:9 char:4`n    + CategoryInfo          : NotSpecified: (:) [], RemoteException`n    + FullyQualifiedErrorId : NativeCommandError`n"
+  Set-Answer $f -Model claude-opus-5-7 -Effort xhigh -Text 'nojson' -Exit 1
+  $r = Run $f
+  $ib = Body-Of $f 'issue'
+  Assert-True ($r.outcome -eq 'issue-filed' -and $ib.Contains('expected char:5 here') -and $ib.Contains('+ 2 more') -and -not ($ib -match 'CategoryInfo|FullyQualifiedErrorId|At C:')) "decoration-narrow: the message survives and the decoration goes, got $($r.outcome) '$($ib.Substring(0, [Math]::Min(500, $ib.Length)))'"
+
+  # addendum 8: a probe that prints no JSON line still shows what it printed (after the same redaction and path replacement)
+  $f = New-Fixture 'plain-text-probe' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  Set-Answer $f -Model claude-opus-5-7 -Effort xhigh -Text 'Not logged in' -Exit 1
+  $r = Run $f
+  $ib = Body-Of $f 'issue'
+  Assert-True ($r.outcome -eq 'issue-filed' -and $ib.Contains('no JSON line on stdout. Result: Not logged in')) "plain-text-probe: the failed-probe line carries the printed text, got $($r.outcome) '$($ib.Substring(0, [Math]::Min(500, $ib.Length)))'"
+
   # the wrapper: a failing model canary pages with kind model-canary, the model title and its own log; a clean run does not
   $w = Join-Path $testRoot 'wrapper'
   [IO.Directory]::CreateDirectory("$w\bin") | Out-Null
@@ -628,6 +707,18 @@ exit 0
   & powershell -NoProfile -ExecutionPolicy Bypass -File "$w\bin\run-cli-canary.ps1" -NoToast -Canary "$w\bin\fake-canary.ps1" | Out-Null
   $longBody = ((Get-Content "$w\state\pages\pages.jsonl" -Raw) | ConvertFrom-Json).body
   Assert-True ($longBody.StartsWith('The daily cli-canary could not finish (push-failed: xxx') -and $longBody.EndsWith('Log: state/cli-canary/cli-canary.log') -and $longBody.Length -le 1024) "wrapper page: a long detail is cut and the closing line survives, got $($longBody.Length) characters"
+  # review round 2 item 6: only a line that carries an outcome is the result: a bare number or string after it does not replace it
+  Write-Utf8 "$w\bin\fake-canary.ps1" 'Write-Output (@{ outcome = "pr-failed"; detail = "x" } | ConvertTo-Json -Compress); Write-Output 123; Write-Output "7"; exit 2'
+  Remove-Item "$w\state\pages\pages.jsonl"
+  & powershell -NoProfile -ExecutionPolicy Bypass -File "$w\bin\run-cli-canary.ps1" -NoToast -Canary "$w\bin\fake-canary.ps1" | Out-Null
+  $scalarBody = ((Get-Content "$w\state\pages\pages.jsonl" -Raw) | ConvertFrom-Json).body
+  Assert-True ($scalarBody.StartsWith('The daily cli-canary could not finish (pr-failed: x).')) "wrapper scalar: a bare number after the result line does not replace it, got '$scalarBody'"
+  # no result line at all: the printed text is cut too, so the closing line and the log path still fit the 1,024-character page
+  Write-Utf8 "$w\bin\fake-canary.ps1" 'Write-Output ("x" * 3000); exit 2'
+  Remove-Item "$w\state\pages\pages.jsonl"
+  & powershell -NoProfile -ExecutionPolicy Bypass -File "$w\bin\run-cli-canary.ps1" -NoToast -Canary "$w\bin\fake-canary.ps1" | Out-Null
+  $noResultBody = ((Get-Content "$w\state\pages\pages.jsonl" -Raw) | ConvertFrom-Json).body
+  Assert-True ($noResultBody.Length -le 1024 -and $noResultBody.EndsWith('Log: state/cli-canary/cli-canary.log')) "wrapper no result line: the text is cut and the closing line survives, got $($noResultBody.Length) characters"
 } finally {
   Remove-Item Env:\FAKE_DIR -ErrorAction SilentlyContinue
   Remove-Item Env:\FAKE_FLEET -ErrorAction SilentlyContinue
