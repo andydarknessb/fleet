@@ -2380,6 +2380,8 @@ test('ADR 0017: a Return is one round: the Principal sees it, supersedes, propos
   assert.equal(items[0].number, 40);
   assert.equal(items[0].reasons, '1. Premise 2 is false.');
   assert.match(items[0].commentUrl, /issuecomment-finalize-40-/, 'the fixture writer names the Verdict comment');
+  // Before the proposal is superseded, the door refuses any verdict on it, and says who supersedes it.
+  refusedWith(() => world.door({ kind: 'endorsed', now: '2026-09-12T12:00:30.000Z' }), 'no-open-proposal', /the Arbiter supersedes it and proposes again/);
   // The Principal supersedes and proposes again at the same body.
   const hash = triage.normalizeIssue(world.fixtureIssue()).bodyHash;
   recordEntry({ root: world.root, tenant: 'endzone', kind: 'superseded', issue: 40, bodyHash: hash, now: '2026-09-12T12:01:00.000Z' });
@@ -2482,7 +2484,9 @@ test('ADR 0017: the Principal frontier shows an endorsed-with-edits row at once 
   const [edits] = computeFrontier({ root: withEdits.root, tenant: 'endzone', fixture: withEdits.fixture, now: NOW }).eligible;
   assert.equal(edits.kind, 'endorsement');
   assert.equal(edits.withEdits, true);
-  assert.equal(edits.startAt, 'ruling', 'the claim is the Arbiter row, so the Principal starts at the Ruling');
+  assert.equal(edits.startAt, 'ruling', 'the claim is the Arbiter row, so the seat starts at the Ruling');
+  assert.match(edits.reason, /finalizing it by hand is the Arbiter's own next step \(fleet #471\)/);
+  assert.doesNotMatch(edits.reason, /Principal/, 'a session is shown no Principal: the endorsement reason names the Arbiter');
   assert.equal(edits.edits, 'tier haiku; owner Andy');
   assert.match(edits.commentUrl, /issuecomment-finalize-40-/);
   // Finalized by the Principal: gone.
@@ -2581,6 +2585,72 @@ test('ADR 0017 CLI: frontier --role arbiter and verdict run through cli(), princ
   for (const kind of ['endorsed', 'endorsed-with-edits', 'returned', 'escalated']) {
     assert.throws(() => cli(['record', '--root', world.root, '--tenant', 'endzone', '--kind', kind, '--issue', '40', '--body-hash', 'h', '--comment-url', 'https://x/1', '--edits', 'e', '--reasons', 'r', '--reason', 'rule-change', '--question', 'Edit CLAUDE.md?']), { code: 'USAGE', message: /only by its door/ }, kind);
   }
+});
+
+// fleet #471 (one-pass triage, ruling 2026-12-23): the Arbiter is the one triage seat. It records its own proposal and decides
+// it at once through the door, all through cli() as its session runs them. asRole sets FLEET_ROLE for one call and restores it.
+function asRole(role, fn) {
+  const before = process.env.FLEET_ROLE;
+  if (role === undefined) delete process.env.FLEET_ROLE; else process.env.FLEET_ROLE = role;
+  try { return fn(); } finally { if (before === undefined) delete process.env.FLEET_ROLE; else process.env.FLEET_ROLE = before; }
+}
+
+function onePassWorld() {
+  const root = rootDir();
+  const fixture = writeFixture(root, [issue(40, { body: BODY, labels: ['needs-triage', 'triage-proposed'], comments: thread(40, { approval: null, proposal: OPEN_PROPOSAL }) })]);
+  const common = ['--root', root, '--tenant', 'endzone', '--now', NOW];
+  const proposed = (role) => asRole(role, () => cli(['record', '--root', root, '--tenant', 'endzone', '--kind', 'proposed', '--issue', '40', '--body-hash', triage.normalizeIssue(issue(40, { body: BODY })).bodyHash, '--comment-url', proposalUrl(40), '--model', 'fable', '--now', PROPOSED_AT]));
+  const verdict = (kind, extra = []) => asRole('arbiter', () => cli(['verdict', ...common, '--fixture', fixture, '--issue', '40', '--kind', kind, ...extra]));
+  const frontier = () => cli(['frontier', ...common, '--fixture', fixture]).eligible;
+  const rows = () => readLedger(root, 'endzone').map((row) => [row.kind, row.actor]);
+  const comments = () => JSON.parse(fs.readFileSync(fixture, 'utf8'))[0].comments;
+  return { root, fixture, common, proposed, verdict, frontier, rows, comments };
+}
+
+test('fleet #471 T1: record writes the actor the session runs as, arbiter under FLEET_ROLE=arbiter and principal when unset; an explicit --actor wins', () => {
+  const actorOf = (role, extra = []) => {
+    const root = rootDir();
+    asRole(role, () => cli(['record', '--root', root, '--tenant', 'endzone', '--kind', 'proposed', '--issue', '40', '--body-hash', 'h', '--comment-url', proposalUrl(40), '--model', 'fable', '--now', PROPOSED_AT, ...extra]));
+    return readLedger(root, 'endzone')[0].actor;
+  };
+  assert.equal(actorOf('arbiter'), 'arbiter');
+  assert.equal(actorOf(undefined), 'principal');
+  assert.equal(actorOf('arbiter', ['--actor', 'x']), 'x');
+  assert.equal(actorOf(undefined, ['--actor', 'x']), 'x');
+});
+
+test('fleet #471 T2: one pass: the Arbiter records its proposal as arbiter, and the verdict door accepts Endorsed on it at once', () => {
+  const world = onePassWorld();
+  world.proposed('arbiter');
+  assert.deepEqual(world.rows(), [['proposed', 'arbiter']]);
+  const result = world.verdict('endorsed');
+  assert.deepEqual([result.recorded, result.commented], [true, true]);
+  assert.deepEqual(world.rows(), [['proposed', 'arbiter'], ['endorsed', 'arbiter']]);
+  const verdict = world.comments().find((entry) => /^## Verdict/.test(entry.body));
+  assert.equal(verdict.body, '## Verdict\nEndorsed');
+  assert.equal(verdict.author, FLEET);
+});
+
+test('fleet #471 T3: one pass with edits: endorsed-with-edits is accepted, the triage frontier lists it to finalize, and the Arbiter\'s finalized row takes it off', () => {
+  const world = onePassWorld();
+  world.proposed('arbiter');
+  assert.equal(world.verdict('endorsed-with-edits', ['--edits', 'appends the Premises section']).recorded, true);
+  const [item] = world.frontier();
+  assert.deepEqual([item.kind, item.number, item.withEdits, item.edits], ['endorsement', 40, true, 'appends the Premises section']);
+  asRole('arbiter', () => cli(['record', '--root', world.root, '--tenant', 'endzone', '--kind', 'finalized', '--issue', '40', '--labels', 'ready-for-agent', '--now', NOW]));
+  assert.deepEqual(world.frontier(), []);
+  assert.deepEqual(world.rows(), [['proposed', 'arbiter'], ['endorsed-with-edits', 'arbiter'], ['finalized', 'arbiter']]);
+});
+
+test('fleet #471 T4: a suspended Arbiter still records its proposal, and the verdict door refuses its Verdict with suspended', () => {
+  const world = onePassWorld();
+  fs.mkdirSync(path.join(world.root, 'state', 'flags'), { recursive: true });
+  fs.writeFileSync(path.join(world.root, 'state', 'flags', 'arbiter-suspended-endzone'), '');
+  world.proposed('arbiter');
+  assert.deepEqual(world.rows(), [['proposed', 'arbiter']]);
+  refusedWith(() => world.verdict('endorsed'), 'suspended', /posts no verdict/);
+  assert.deepEqual(world.rows(), [['proposed', 'arbiter']], 'the refused Verdict records nothing');
+  assert.equal(world.comments().some((entry) => /^## Verdict/.test(entry.body)), false, 'and posts nothing');
 });
 
 test('boundedScan reads the bug list with a 64 MiB maxBuffer (spawnSync gh ENOBUFS at the 1 MiB default)', () => {
@@ -3162,4 +3232,101 @@ test('fleet #367 13: a page that fails to send is not recorded, and only that ho
   assert.deepEqual(triage.runLeadHoldNotice({ root: world.root, now: '2026-09-14T08:00:00.000Z', send }).sent, ['endzone:excl-41-1']);
   assert.equal(sent.length, 1, 'only the failed hold pages again');
   assert.match(sent[0].title, / #41 /);
+});
+
+// fleet #471 (QA ruling 11): the Verdict that answers a proposal is matched by the thread, not by this host's clock. The
+// proposed row's `at` is this host's time and a comment's createdAt is GitHub's; a host clock ahead of GitHub hid a Verdict
+// posted seconds after its proposal, so finalize saw no Verdict and the door posted a second one.
+const SKEW_PROPOSAL = { id: 'proposal-40', url: proposalUrl(40), author: FLEET, body: OPEN_PROPOSAL, createdAt: '2026-09-09T23:59:48.000Z' };
+const skewThread = () => [SKEW_PROPOSAL, verdictComment(40, '## Verdict\nEndorsed', '2026-09-09T23:59:54.000Z')];
+
+test('fleet #471 QA ruling 11 (a): a Verdict posted seconds after its proposal is found by the thread, so finalize finalizes it', () => {
+  const world = finalizeWorld({ each: () => ({ comments: skewThread() }) });
+  // The door records the endorsed claim before it posts the Verdict; the claim is the state finalize acts on.
+  recordEntry({ root: world.root, tenant: 'endzone', kind: 'endorsed', issue: 40, bodyHash: triage.normalizeIssue(world.fixtureIssue()).bodyHash, commentUrl: proposalUrl(40), now: '2026-09-10T00:00:01.000Z' });
+  const result = world.finalize();
+  assert.deepEqual(result.finalized.map((row) => row.issue), [40], 'the Endorsed Verdict finalizes');
+  assert.deepEqual(result.left, [], 'nothing is left as no-verdict');
+});
+
+test('fleet #471 QA ruling 11 (b): with the endorsed row recorded, a second door run posts no second Verdict and is refused', () => {
+  const world = finalizeWorld({ each: () => ({ comments: skewThread() }) });
+  const hash = triage.normalizeIssue(world.fixtureIssue()).bodyHash;
+  recordEntry({ root: world.root, tenant: 'endzone', kind: 'endorsed', issue: 40, bodyHash: hash, commentUrl: proposalUrl(40), now: '2026-09-10T00:00:01.000Z' });
+  const verdicts = () => world.fixtureIssue().comments.filter((comment) => /^## Verdict/.test(comment.body)).length;
+  const before = verdicts();
+  let refusal = null;
+  try { triage.verdictDoor({ root: world.root, tenant: 'endzone', issue: 40, kind: 'endorsed', fixture: world.fixture, now: '2026-09-10T00:00:02.000Z', env: {}, send: () => ({ ok: true }) }); } catch (error) { refusal = error; }
+  assert.ok(refusal && refusal.code === 'VERDICT_REFUSED' && refusal.condition === 'no-open-proposal', `a second Verdict is refused (got ${refusal && refusal.message})`);
+  assert.equal(verdicts(), before, 'and no second Verdict comment is posted');
+});
+
+test('fleet #471 QA ruling 11 (b): with no outcome recorded, the same skew does not put the ticket on the Arbiter frontier as awaiting a Verdict', () => {
+  const world = finalizeWorld({ each: () => ({ comments: skewThread() }) });
+  const frontier = triage.computeArbiterFrontier({ root: world.root, tenant: 'endzone', fixture: world.fixture, now: NOW });
+  assert.deepEqual(frontier.eligible.map((item) => item.number), [], 'a posted Verdict is not awaited');
+  assert.match(frontier.skipped.find((item) => item.number === 40).reason, /^verdict-posted/);
+});
+
+test('fleet #471 QA ruling 11 (c): an older Verdict before the current proposal\'s comment is a superseded proposal\'s, even when it is newer than the new row', () => {
+  const oldProposal = { id: 'old-proposal', url: 'https://github.com/owner/repo/issues/40#issuecomment-old-proposal', author: FLEET, body: OPEN_PROPOSAL, createdAt: '2026-09-09T23:00:00.000Z' };
+  const oldVerdict = { id: 'old-verdict', url: 'https://github.com/owner/repo/issues/40#issuecomment-old-verdict', author: FLEET, body: '## Verdict\nReturned\n1. superseded', createdAt: '2026-09-10T00:00:30.000Z' };
+  const newProposal = { ...SKEW_PROPOSAL, createdAt: '2026-09-10T00:00:45.000Z' };
+  const world = finalizeWorld({ each: () => ({ comments: [oldProposal, oldVerdict, newProposal] }) });
+  const frontier = triage.computeArbiterFrontier({ root: world.root, tenant: 'endzone', fixture: world.fixture, now: NOW });
+  assert.deepEqual(frontier.eligible.map((item) => item.number), [40], 'the new proposal still awaits its own Verdict');
+});
+
+test('fleet #471 QA ruling 11 (d): a proposal comment missing from the thread falls back to the time rule', () => {
+  const after = finalizeWorld({ each: () => ({ comments: [verdictComment(40, '## Verdict\nEndorsed', '2026-09-10T00:00:05.000Z')] }) });
+  const before = finalizeWorld({ each: () => ({ comments: [verdictComment(40, '## Verdict\nEndorsed', '2026-09-09T23:59:54.000Z')] }) });
+  const frontierOf = (world) => triage.computeArbiterFrontier({ root: world.root, tenant: 'endzone', fixture: world.fixture, now: NOW });
+  assert.match(frontierOf(after).skipped.find((item) => item.number === 40).reason, /^verdict-posted/, 'a Verdict newer than the row is the Verdict');
+  assert.deepEqual(frontierOf(before).eligible.map((item) => item.number), [40], 'a Verdict older than the row is not');
+});
+
+test('fleet #471 QA ruling 11 (e): an owner Approved seconds after the proposal, before the proposed row\'s clock, still refuses the Verdict', () => {
+  const approved = { id: 'owner-approved', url: 'https://github.com/owner/repo/issues/40#issuecomment-owner-approved', author: OWNER, body: 'Approved', createdAt: '2026-09-09T23:59:50.000Z' };
+  const world = finalizeWorld({ each: () => ({ comments: [SKEW_PROPOSAL, approved] }) });
+  let refusal = null;
+  try { triage.verdictDoor({ root: world.root, tenant: 'endzone', issue: 40, kind: 'endorsed', fixture: world.fixture, now: NOW, env: {}, send: () => ({ ok: true }) }); } catch (error) { refusal = error; }
+  assert.ok(refusal && refusal.condition === 'owner-spoke', `the owner's Approved refuses the Verdict (got ${refusal && refusal.message})`);
+});
+
+// fleet #471 (QA ruling 14): the owner's words are judged by their place in the thread, as the Verdict is (ruling 11). Here the
+// host clock runs 10 minutes ahead of GitHub: the proposed row's `at` is 10 minutes after the proposal comment's createdAt.
+const AHEAD_PROPOSAL = { id: 'proposal-40', url: proposalUrl(40), author: FLEET, body: OPEN_PROPOSAL, createdAt: '2026-09-09T23:50:00.000Z' };
+const ownerWords = (body, createdAt = '2026-09-09T23:51:00.000Z') => ({ id: `owner-${createdAt}`, url: approvalUrl(40), author: OWNER, body, createdAt });
+const aheadWorld = (extra) => finalizeWorld({ each: () => ({ comments: [AHEAD_PROPOSAL, ...extra] }) });
+const frontierOf = (world) => computeFrontier({ root: world.root, tenant: 'endzone', fixture: world.fixture, now: NOW }).eligible;
+
+test('fleet #471 QA ruling 14 (a): with the host clock ten minutes ahead, an exact Approved a minute after the proposal is finalized, and the frontier lists it as an approval', () => {
+  assert.deepEqual(aheadWorld([ownerWords('Approved')]).finalize().finalized.map((row) => row.issue), [40], 'finalize takes the owner\'s Approved');
+  const items = frontierOf(aheadWorld([ownerWords('Approved')]));
+  assert.deepEqual(items.map((item) => [item.kind, item.number]), [['approval', 40]], 'the frontier serves the Approved, not "awaiting approval"');
+});
+
+test('fleet #471 QA ruling 14 (b): the same skew with Approved with: hands the approval, with its edits, to the frontier', () => {
+  const items = frontierOf(aheadWorld([ownerWords('Approved with: tier sonnet')]));
+  assert.deepEqual(items.map((item) => [item.kind, item.number, item.withEdits]), [['approval', 40, true]]);
+});
+
+test('fleet #471 QA ruling 14 (c): the same skew with Re-propose is served as a reproposal', () => {
+  const items = frontierOf(aheadWorld([ownerWords('Re-propose: the scope changed')]));
+  assert.deepEqual(items.map((item) => [item.kind, item.number]), [['reproposal', 40]]);
+});
+
+test('fleet #471 QA ruling 14 (d): an owner Approved that sits BEFORE the current proposal in the thread is ignored, even when its createdAt is later than the row (clock behind)', () => {
+  // The thread is in GitHub's own order: the Approved was posted before the current proposal's comment, which the clock behind
+  // (the row's at) would have put before it, but the Approved's createdAt (00:00:05) is still later than the row's (00:00:00).
+  const world = finalizeWorld({ each: () => ({ comments: [ownerWords('Approved', '2026-09-10T00:00:05.000Z'), { ...AHEAD_PROPOSAL, createdAt: '2026-09-10T00:00:10.000Z' }] }) });
+  assert.deepEqual(world.finalize().finalized, [], 'an older Approved finalizes nothing');
+  assert.deepEqual(frontierOf(world).filter((item) => item.kind === 'approval'), [], 'and the frontier serves no approval from it');
+});
+
+test('fleet #471 QA ruling 14 (e): a proposal comment missing from the thread falls back to the time rule for the owner\'s words', () => {
+  const after = finalizeWorld({ each: () => ({ comments: [ownerWords('Approved', '2026-09-10T00:00:30.000Z')] }) });
+  assert.deepEqual(frontierOf(after).map((item) => [item.kind, item.number]), [['approval', 40]], 'an Approved newer than the row counts');
+  const before = finalizeWorld({ each: () => ({ comments: [ownerWords('Approved', '2026-09-09T23:59:00.000Z')] }) });
+  assert.deepEqual(frontierOf(before).filter((item) => item.kind === 'approval'), [], 'an Approved older than the row does not');
 });

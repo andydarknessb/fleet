@@ -201,7 +201,7 @@ test('the Triage section reports pending proposals, awaiting-finalize and the gr
   const { recordEntry } = require('../bin/triage');
   const now = '2026-09-12T08:00:00.000Z';
   const empty = projectDigest({ root, now, dryRun: true }).content;
-  assert.match(section(empty, 'Triage (advisory Principal, ADR 0011)'), /endzone: 0 proposal\(s\) awaiting approval/);
+  assert.match(section(empty, 'Triage (Arbiter, ADR 0017)'), /endzone: 0 proposal\(s\) awaiting approval/);
   recordEntry({ root, tenant: 'endzone', kind: 'proposed', issue: 7, bodyHash: 'h', commentUrl: 'https://x/7', model: 'fable', now: '2026-09-10T00:00:00.000Z' });
   recordEntry({ root, tenant: 'endzone', kind: 'proposed', issue: 8, bodyHash: 'h', commentUrl: 'https://x/8', model: 'fable', now: '2026-09-10T00:01:00.000Z' });
   recordEntry({ root, tenant: 'endzone', kind: 'approved', issue: 8, by: 'cory', now: '2026-09-11T00:00:00.000Z' });
@@ -209,13 +209,13 @@ test('the Triage section reports pending proposals, awaiting-finalize and the gr
   recordEntry({ root, tenant: 'endzone', kind: 'approved', issue: 9, by: 'cory', now: '2026-09-11T00:01:00.000Z' });
   recordEntry({ root, tenant: 'endzone', kind: 'finalized', issue: 9, labels: 'ready-for-agent', prUrl: 'https://x/pull/90', now: '2026-09-11T00:02:00.000Z' });
   const content = projectDigest({ root, now, dryRun: true }).content;
-  const triageSection = section(content, 'Triage (advisory Principal, ADR 0011)');
+  const triageSection = section(content, 'Triage (Arbiter, ADR 0017)');
   assert.match(triageSection, /endzone: 1 proposal\(s\) awaiting approval, 1 approved awaiting finalizing, 3 proposed in all/);
   assert.match(triageSection, /2 decided, 2 approved unchanged \(100%\)/);
   assert.match(triageSection, /graduation not met \(2\/30 decided/);
   assert.match(triageSection, /- #7 proposed 2026-09-10T00:00:00.000Z - https:\/\/x\/7/);
   assert.match(triageSection, /- #8 approved 2026-09-11T00:00:00.000Z, not yet finalized/);
-  // fleet#49: a Principal docs PR is listed for Cory's merge; nothing else in the fleet reviews or merges it.
+  // fleet#49: an Arbiter docs PR is listed for Cory's merge; nothing else in the fleet reviews or merges it.
   assert.ok(triageSection.includes("- #9 docs PR https://x/pull/90 opened 2026-09-11T00:02:00.000Z; the merge is Cory's"), triageSection);
   assert.equal(projectDigest({ root, now, dryRun: true }).content, content, 'the projection stays byte-stable for the same now');
 });
@@ -244,7 +244,7 @@ test('#449: a failed Digest write removes its temporary file', () => {
 // no `## Premises`, read from the watchdog's triage shadow (stamped with its time).
 test('#143: the Triage section counts open ready tickets without a Premises section', () => {
   const root = rootDir();
-  const missingLine = (content) => section(content, 'Triage (advisory Principal, ADR 0011)').split('\n').find((line) => /Premises/.test(line));
+  const missingLine = (content) => section(content, 'Triage (Arbiter, ADR 0017)').split('\n').find((line) => /Premises/.test(line));
   assert.match(missingLine(projectDigest({ root, now: '2026-09-24T08:00:00.000Z', dryRun: true }).content), /endzone: `## Premises` census not recorded yet/);
   fs.mkdirSync(path.join(root, 'state', 'watchdog'), { recursive: true });
   fs.writeFileSync(path.join(root, 'state', 'watchdog', 'triage-frontier.json'), JSON.stringify({
@@ -260,7 +260,7 @@ test('#451: the Triage section leaves out a proposal on a closed issue, and stam
   const { recordEntry } = require('../bin/triage');
   recordEntry({ root, tenant: 'endzone', kind: 'proposed', issue: 12, bodyHash: 'h', commentUrl: 'https://x/12', model: 'fable', now: '2026-09-20T00:00:00.000Z' });
   recordEntry({ root, tenant: 'endzone', kind: 'proposed', issue: 13, bodyHash: 'h', commentUrl: 'https://x/13', model: 'fable', now: '2026-09-23T00:00:00.000Z' });
-  const triageSection = () => section(projectDigest({ root, now: '2026-09-24T08:00:00.000Z', dryRun: true }).content, 'Triage (advisory Principal, ADR 0011)');
+  const triageSection = () => section(projectDigest({ root, now: '2026-09-24T08:00:00.000Z', dryRun: true }).content, 'Triage (Arbiter, ADR 0017)');
   assert.match(triageSection(), /^- endzone: 2 proposal\(s\) awaiting approval, 0 approved awaiting finalizing, 2 proposed in all;/m);
   fs.mkdirSync(path.join(root, 'state', 'watchdog'), { recursive: true });
   fs.writeFileSync(path.join(root, 'state', 'watchdog', 'triage-frontier.json'), JSON.stringify({
@@ -281,7 +281,7 @@ test('#148: the Triage section tables stale-premise restatements and counts them
   recordEntry({ root, tenant: 'endzone', kind: 'proposed', issue: 12, bodyHash: 'h', commentUrl: 'https://x/12', model: 'fable', reason: 'stale-premise', premise: line, now: '2026-09-20T00:00:00.000Z' });
   recordEntry({ root, tenant: 'endzone', kind: 'approved-with-edits', issue: 12, by: 'cory', edits: 'narrower', now: '2026-09-21T00:00:00.000Z' });
   recordEntry({ root, tenant: 'endzone', kind: 'proposed', issue: 13, bodyHash: 'h', commentUrl: 'https://x/13', model: 'fable', reason: 'stale-premise', premise: 'src/c.js: exports c @abcdef1', now: '2026-09-23T12:00:00.000Z' });
-  const triageSection = section(projectDigest({ root, now: '2026-09-24T00:00:00.000Z', dryRun: true }).content, 'Triage (advisory Principal, ADR 0011)');
+  const triageSection = section(projectDigest({ root, now: '2026-09-24T00:00:00.000Z', dryRun: true }).content, 'Triage (Arbiter, ADR 0017)');
   assert.match(triageSection, /stale-premise restatements \(last 30 days\): 0 approved, 1 approved with edits, 0 rejected, 1 pending/);
   assert.ok(triageSection.includes('| endzone | #12 | \`src/lib/b.js: exports 2 @0123456\` | 2026-09-20T00:00:00.000Z | approved-with-edits | 4d |'), triageSection);
   assert.ok(triageSection.includes('| endzone | #13 | \`src/c.js: exports c @abcdef1\` | 2026-09-23T12:00:00.000Z | pending | 0.5d |'), triageSection);

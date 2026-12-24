@@ -34,6 +34,7 @@ try {
   Write-Utf8 "$testRoot\agents\ic.md" "---`nname: ic`nmodel: claude-haiku-5-5`neffort: xhigh`n---`nRole body for ic."
   Write-Utf8 "$testRoot\agents\principal.md" "---`nname: principal`nmodel: sonnet-5.5`neffort: high`n---`nRole body for principal."
   Write-Utf8 "$testRoot\agents\arbiter.md" "---`nname: arbiter`nmodel: claude-opus-5-5`neffort: xhigh`n---`nRole body for arbiter."
+  Write-Utf8 "$testRoot\agents\sentinel.md" "---`nname: sentinel`nmodel: sonnet`neffort: low`n---`nRole body for sentinel."
   Write-Utf8 "$testRoot\fleet-settings.json" '{"crossSessionInbound":"accept","permissions":{"defaultMode":"auto"}}'
   Write-Utf8 "$testRoot\roster.json" '{"cap":6,"sessions":[]}'
   Write-Utf8 "$testRoot\state\roster.json" '{"sessions":[]}'
@@ -362,6 +363,21 @@ exit $LASTEXITCODE
   Assert-True ("$($rar.command)" -match '--model claude-opus-5-6 ') 'an arbiter with no -Model must run the pinned Opus 5.6 id (owner ruling 2026-12-23, fleet #476)'
   Assert-True ("$($rar.command)" -match '--effort xhigh') 'an arbiter must run at the role file effort'
   Assert-True ($rar.budget.ceiling -eq 30000) 'the arbiter ceiling must come from config/cycle.json'
+  # fleet #471, ruling 10 (owner-confirmed 2026-12-23): the Arbiter is the triage seat and gets the Principal's docs-only write access,
+  # bounded by hooks/principal-guard.ps1. A settings deny cannot be overridden, so the Arbiter carries no tenant-repo deny; a project
+  # lead and a sentinel still carry the tenant-repo denials, and every non-IC role keeps the fleet state denies.
+  $denyAr = @((Get-Content "$testRoot\state\sessions\ar-test.settings.dry-run.json" -Raw | ConvertFrom-Json).permissions.deny)
+  $arRepoDenies = @($denyAr | Where-Object { $_ -like "*$repoFwd*" })
+  Assert-True ($arRepoDenies.Count -eq 0) "an arbiter must NOT carry a settings deny on the tenant repo (got: $($arRepoDenies -join '; '))"
+  Assert-True ($denyAr -contains "Edit($rootFwd/state/work/**)") 'an arbiter still loses direct Edit on state/work'
+  Assert-True ($denyAr -contains "Write($rootFwd/state/events/**)") 'an arbiter still loses direct Write on state/events'
+  Assert-True ($denyAr -contains "NotebookEdit($rootFwd/state/archive/**)") 'an arbiter still loses direct NotebookEdit on state/archive'
+  Assert-True ($denyAr -contains "Edit($rootFwd/state/status/DIGEST.md)") 'an arbiter still loses direct Edit on the digest projection'
+  Assert-True (($deny1 -contains "Write($repoFwd/**)") -and ($deny1 -contains "NotebookEdit($repoFwd/**)")) 'a project lead keeps the tenant-repo denials on Write and NotebookEdit (Edit is case 1)'
+  $rsen = Run-Launch @('-Role', 'sentinel', '-Name', 'sentinel', '-Parent', 'dispatcher', '-Prompt', 'Supervise.', '-DryRun')
+  Assert-True ($rsen.dryRun -eq $true) "a sentinel dry run must pass the gates (got: $rsen)"
+  $denySen = @((Get-Content "$testRoot\state\sessions\sentinel.settings.dry-run.json" -Raw | ConvertFrom-Json).permissions.deny)
+  Assert-True (($denySen -contains "Edit($repoFwd/**)") -and ($denySen -contains "Write($repoFwd/**)") -and ($denySen -contains "NotebookEdit($repoFwd/**)")) 'a sentinel must keep the tenant-repo denials on Edit, Write and NotebookEdit'
   Run-Launch @('-Role', 'arbiter', '-Name', 'pe-test', '-Tenant', 'test', '-Parent', 'dispatcher', '-Prompt', 'x', '-DryRun') | Out-Null
   Assert-True ($script:lastExit -eq 4) 'an arbiter not named ar-<tenant> must be refused as a usage error'
   Run-Launch @('-Role', 'arbiter', '-Name', 'ar-test', '-Parent', 'dispatcher', '-Prompt', 'x', '-DryRun') | Out-Null

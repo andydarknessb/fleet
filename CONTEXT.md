@@ -65,21 +65,22 @@ project's project lead. It never talks to a lead or to Cory directly.
 _Avoid_: agent, worker (a worker is a subagent; an IC is a session)
 
 **Principal**:
-The session that reads a tenant's tickets and escalations and proposes
-rulings for them. One per tenant, standing, and no longer the top-tier seat
-(that is the Arbiter's, ADR 0017). It proposes and decides nothing on its own:
-its Triage proposals become Rulings on the Arbiter's Endorsement or on the
-tenant owner's Approval, whichever lands first. It writes no product code,
-merges nothing, and closes nothing.
+Retired on 2026-12-23 (fleet #471, ADR 0017 as amended that day): the
+Arbiter does its work, and no `pe-<tenant>` session is rostered. The role's
+plumbing (the launch door, the rotation policy, their tests) stays inert until
+a follow-up removes it. Before that date its Triage proposals became Rulings on
+the Arbiter's Endorsement or on the tenant owner's Approval, whichever landed
+first, and it wrote no product code, merged nothing, and closed nothing.
 _Avoid_: architect, staff engineer, triage bot, PE (in prose; `pe-<tenant>`
 is only the session name)
 
 **Arbiter**:
-The session that decides a tenant's Triage proposals: it reads each one,
-re-checks the premises it cites, and posts a Verdict. One per tenant, standing,
-and the fleet's one seat on the top model tier (ADR 0017). It decides what is
-a High-level decision and what is not, and applies no routing label itself. It
-writes no product code, merges nothing, and closes nothing.
+The session that triages a tenant's tickets and its leads' escalations: it
+writes the Triage proposal, re-checks the premises it cites, and decides it at
+once with a Verdict. One per tenant, standing, and the fleet's one triage seat,
+on the top model tier (ADR 0017). It decides what is a High-level decision and
+what is not. The Verdict door applies no label. It writes no product code,
+merges nothing, and closes nothing.
 _Avoid_: judge, reviewer (a review is of a pull request), approver, AR (in
 prose; `ar-<tenant>` is only the session name)
 
@@ -148,9 +149,13 @@ one, never a repeat.
 _Avoid_: alert, error, blocker, "off the rails", hold or holding (a parked PR)
 
 **Resolution**:
-A Work record leaving `escalated` or `hold`. It wakes the project lead (the
-Principal, for an escalation it raised), who carries it down the reporting
-line.
+A Work record leaving `escalated` or `hold`. It wakes the project lead, who
+carries it down the reporting line, except that a resolution raised by a `pe-`
+session wakes the triage seat instead, and a move into `ci-wait` wakes no lead.
+The Arbiter raises no Work-record escalation: its escalation is a Verdict
+(`triage.js verdict --kind escalated`), and the owner's answer puts the ticket
+back on the triage frontier only as an `Approved` or `Re-propose` comment, or a
+changed body. Any other comment does not.
 _Avoid_: unblock, release
 
 **Reporting line**:
@@ -198,7 +203,7 @@ _Avoid_: restart, refresh, recycle
 
 **Wake**:
 The Watchdog's relaunch, through the one door and with a brief naming what
-changed, of a project lead, Principal or Arbiter that is idle at its turn
+changed, of a project lead or Arbiter that is idle at its turn
 boundary, or of a Dormant tenant's retired sessions when work appears. Never a
 page; a message between sessions is not a wake.
 _Avoid_: nudge, ping, poke
@@ -265,9 +270,10 @@ replace them as state.
 _Avoid_: update, message, log entry
 
 **Control plane**:
-The project lead, Principal, Arbiter and notifier work that routes, observes,
+The project lead, Arbiter and notifier work that routes, observes,
 or reports Fleet cycles rather than implementing a Unit of work (and the
-Dispatcher and Sentinel while they were rostered). Its token usage is measured separately from IC delivery work.
+Principal until 2026-12-23, and the Dispatcher and Sentinel while they were
+rostered). Its token usage is measured separately from IC delivery work.
 _Avoid_: management work, overhead (when the measured category is meant)
 
 **Tenant**:
@@ -410,7 +416,7 @@ its owner's lift, its expiry, or the named Fleet event, keeping its history.
 The fleet records one itself when it observes a merged PR whose linkage is an
 explained `Refs` (prose after it on the line, or on the next non-empty line): owned by the fleet, its recheck event is the issue closing,
 which the watcher observes and lifts.
-A lead's lift-only exclusion older than an open proposal, or any lead's exclusion older than a stale-premise restatement, blocks the launch and nothing more: the Principal and the Arbiter still see the proposal (fleet #362, #366).
+A lead's lift-only exclusion older than an open proposal, or any lead's exclusion older than a stale-premise restatement, blocks the launch and nothing more: the Arbiter still sees the proposal (fleet #362, #366).
 A lead's exclusion that only a lift releases (`exclusion-lifted`) and that still stands 24 hours after a finalize newer than it pages once from the daily run; the lead lifts it, or the PR watcher once its issue is closed (fleet #450). One rechecked on an issue closing is the watcher's to lift and never pages (fleet #406).
 GitHub labels, assignees, dependencies, and sub-issue structure take
 precedence whenever they can express the condition.
@@ -485,35 +491,40 @@ mechanically, by re-reading the named paths that changed since that commit.
 _Avoid_: drift, outdated ticket
 
 **Triage proposal**:
-A Principal's triage of one ticket, posted on the ticket in a fixed shape and
-awaiting the Arbiter's Verdict or the tenant owner's Approval. It is not a
-Ruling, and nobody acts on it before one of those two lands.
+The Arbiter's triage of one ticket, posted on the ticket in a fixed shape and
+decided at once by its own Verdict, or by the tenant owner's Approval. It is
+not a Ruling, and nobody acts on it before one of those two lands.
 _Avoid_: recommendation, draft ruling, suggestion
 
 **Verdict**:
 The Arbiter's one comment on a Triage proposal, opening with its outcome:
 Endorsed, Endorsed with edits or an answer, Returned, or Escalated with the
 class of the question and the question itself. Only the Arbiter may write one,
-which is what makes it the Arbiter's. It is not a Ruling until it is an
+which is what makes it the Arbiter's. Under one-pass triage (since 2026-12-23)
+it decides the Arbiter's own proposal. It is not a Ruling until it is an
 Endorsement.
 _Avoid_: ruling, approval (the owner's word), review, grade
 
 **Endorsement**:
-A Verdict that adopts a Triage proposal, as it stands or with the Arbiter's
-edits, and so turns it into a Ruling at once. It has no waiting period, no
+A Verdict that adopts the Arbiter's own Triage proposal, as it stands or with
+the Arbiter's edits, and so turns it into a Ruling at once. It has no waiting period, no
 Veto window and no page of its own; it appears in the daily summary only.
 _Avoid_: approval (the owner's word), sign-off, auto-approval
 
 **Plain endorsement**:
-An Endorsement that adopts a Triage proposal as it stands, with no Arbiter
-edits. Its Verdict is Endorsed, not Endorsed with edits or an answer; it turns
-the proposal into a Ruling at once, as any Endorsement does.
+History of two-pass triage, until 2026-12-23: an Endorsement of the Principal's
+proposal as it stood, with no Arbiter edits. Its Verdict was Endorsed, not
+Endorsed with edits or an answer. Under one-pass triage an exact Endorsed on the
+Arbiter's own proposal is an Endorsement, and this term is no longer used.
 _Avoid_: clean endorsement, unedited endorsement
 
 **Return**:
-A Verdict that sends a Triage proposal back to the Principal with numbered
-reasons. The Principal answers with one new proposal; a second Return on the
-same proposal parks the ticket for the tenant owner.
+A Verdict that sends a Triage proposal back with numbered reasons; its proposer
+answers with one new proposal, and a second Return on the same proposal parks
+the ticket for the tenant owner. History of two-pass triage, until 2026-12-23,
+when the Arbiter returned the Principal's proposal. The `returned` kind stays in
+the ledger and the door for the history, and the one-pass role file no longer
+uses it.
 _Avoid_: rejection, veto (the owner's word), send-back (a reviewed PR)
 
 **High-level decision**:
@@ -530,7 +541,7 @@ The tenant owner's comment adopting a Triage proposal, with or without edits,
 which turns it into a Ruling. Only the tenant owner's login approves; the same
 word from anyone else, including the fleet's own identity, is not one. It is
 still the owner's override: it wins when it lands before a Verdict. A ticket
-the Principal routes itself under Bounded authority (retired) has no Approval.
+routed under Bounded authority (retired) has no Approval.
 _Avoid_: sign-off, LGTM, ack
 
 **Bounded authority**:

@@ -5,23 +5,49 @@
 #      - Edit/Write/NotebookEdit/MultiEdit only under: the tenant repo's docs/adr/ and
 #        CONTEXT.md or GLOSSARY.md (also inside .claude/worktrees/<x>/ for a docs PR), the fleet's
 #        docs/adr/ and CONTEXT.md, its own status file state/status/pe-<tenant>.md,
-#        the user's ~/.claude (memory, plans) and the temp directory. The triage
+#        its memory and plans (~/.claude/agent-memory, ~/.claude/plans, ~/.claude/projects/<p>/memory; never the rest of
+#        ~/.claude, which holds the role files and the user's settings) and the temp directory. The triage
 #        ledger is NOT writable here: it is written only through node bin/triage.js,
 #        whose doors check what they record (rule 2b below).
 #      - Bash/PowerShell: no bare test suite (npm test / npx jest / node --test with no
-#        file; test:server:all / :sweep ever), no sync-* script, no gh issue close,
-#        no gh pr merge, no wontfix/duplicate label, no git push to a branch outside
-#        docs/. One named test file passes.
+#        file; test:server:all / :sweep ever), no sync-* script. One named test file passes.
+#      - gh is an allowlist, closed by default and read from the tokenized words (fleet
+#        #471, Get-SeatGhRefusal): reads (issue|pr view/list/status, pr diff/checks,
+#        repo/release/run/workflow view/list, label list, auth status, search, a GET api
+#        call, a GraphQL query), issue|pr comment, issue edit (never the wontfix or
+#        duplicate label), pr create, and three api writes: POST .../issues/<n>/comments,
+#        POST .../issues/<n>/dependencies/blocked_by, PATCH .../issues/comments/<id>.
+#        Everything else through gh is refused: a close, a merge, a review, any other
+#        api write, a GraphQL mutation.
+#      - git push only to its docs/ branch, named on the command line (Get-SeatPushRefusal).
+#      - No shell (bash, sh, cmd, powershell, pwsh, eval, iex, Start-Process, a sourced or
+#        dot-run command): the seat fails closed, so nothing reaches gh or git through a
+#        spelling the guard does not follow. gh or git push as an ARGUMENT of another
+#        command is refused, as a word (find -exec gh) or inside a string (awk, sed, a
+#        one-liner), in a heredoc fed to an interpreter, or inside $(...) or backticks in an
+#        unquoted heredoc (Bash runs those; a quoted delimiter is text). xargs in front of gh or git is
+#        refused (it appends arguments the guard cannot see). Inline node or python code
+#        that names child_process or subprocess is refused. A gh api flag the guard does
+#        not read is refused. The door (node <FLEET_HOME>/bin/triage.js) is exempt from
+#        the net: its --premise, --edits and --question quote tickets.
+#        This is a guard against the ordinary ways a session reaches for a command, not a
+#        sandbox (ruling 15). Residue, as it was for the Principal: a command or an
+#        argument held in a variable or a glob, an array-form spawn in a language the net
+#        does not read, a script file (./x.sh, make, npm run), a git alias defined on the
+#        command line.
+#        In every OTHER role a command line inside another interpreter is read as units
+#        of its own (best effort), so rule 2 sees a comment posted through one.
+#        ACCEPTED RESIDUE: a script file the seat runs with node, a body file rewritten in
+#        the same call that posts it and a redirect into a product file are not read
+#        here; Edit/Write are.
 #      - No Supabase or Netlify-writing MCP tool.
-#   1b. role arbiter (ADR 0017; main session and its sub-agents): Edit/Write only to its
-#      own status file state/status/ar-<tenant>.md, ~/.claude and the temp directory
-#      (no tenant-repo write at all, docs/adr and CONTEXT.md included). Bash/PowerShell:
-#      no gh issue/pr comment or api comments call of any kind (a Verdict goes through
-#      node bin/triage.js verdict, which records before it posts), no gh issue edit,
-#      close or reopen, no gh pr merge/close/review, no git push, and the same test,
-#      sync-* and MCP rules as the Principal.
+#   1b. role arbiter (ADR 0017 as amended 2026-12-23, fleet #471: the one triage seat, the
+#      Principal retired): rule set 1 as it stands, with its own status file
+#      state/status/ar-<tenant>.md. It posts proposals and Rulings and finalizes by hand as
+#      the Principal did. A Verdict is still never a comment by hand: rule 2 refuses one in
+#      every role, and node bin/triage.js verdict records before it posts.
 #   2. every fleet role: no comment whose body begins "Approved", "Re-propose" or "Veto"
-#      on any issue; and every role but arbiter: none beginning "Endorsed", "Returned",
+#      on any issue; and, in every role, none beginning "Endorsed", "Returned",
 #      "Escalated:" or "## Verdict" (the Arbiter's Verdict, ADR 0017). Until #154 the fleet's gh login was the tenant owner's (fleetIdentity ==
 #      ownerLogin) and this rule alone made an Approval, and (fleet#55) a re-proposal
 #      ask, Cory's; (fleet#208) a Veto, the owner's withdrawal of a Bounded-authority
@@ -94,6 +120,9 @@ if (Test-Path "$home_\state\flags\principal-guard-off") { exit 0 }
 $tool = "$($inp.tool_name)"
 $reason = $null
 $cite = "(ADR 0011; rollback flag state/flags/principal-guard-off)"
+# The triage seat (rule set 1): the Arbiter since fleet #471; the retired Principal role keeps the same rules.
+$seatRole = $role -in @('principal', 'arbiter')
+$seat = if ($role -eq 'arbiter') { 'the Arbiter' } else { 'the Principal' }
 
 function Normalize-Path {
   param([string]$Path, [string]$Cwd)
@@ -112,7 +141,7 @@ function Escape-Rx { param([string]$Text) [regex]::Escape($Text) }
 # cause and the one-step fix instead of asserting a first word the guard never saw.
 function Get-UninspectableReason {
   param([string]$Cause)
-  return "the comment body is $Cause, which this guard cannot inspect, so it cannot clear the comment: no fleet session may post an issue or PR comment beginning 'Approved' (the tenant owner's Approval of a Triage proposal, CONTEXT.md **Approval**), 'Re-propose' or 'Veto' (the tenant owner's withdrawal of a Bounded-authority ready, CONTEXT.md **Veto**), and none but the Arbiter one beginning 'Endorsed', 'Returned', 'Escalated:' or '## Verdict' (CONTEXT.md **Verdict**, ADR 0017): those shapes are the owner's or the Arbiter's alone, bin/triage.js recognises them by shape and author, and this guard is the second lock. Write the body to a file (in a separate call) and pass --body-file <path>; the guard reads the file's first line $cite"
+  return "the comment body is $Cause, which this guard cannot inspect, so it cannot clear the comment: no fleet session may post an issue or PR comment beginning 'Approved' (the tenant owner's Approval of a Triage proposal, CONTEXT.md **Approval**), 'Re-propose' or 'Veto' (the tenant owner's withdrawal of a Bounded-authority ready, CONTEXT.md **Veto**), and none beginning 'Endorsed', 'Returned', 'Escalated:' or '## Verdict' (CONTEXT.md **Verdict**, ADR 0017; the Arbiter's own goes through node bin/triage.js verdict): those shapes are the owner's or the door's alone, bin/triage.js recognises them by shape and author, and this guard is the second lock. Write the body to a file (in a separate call) and pass --body-file <path>; the guard reads the file's first line $cite"
 }
 function Get-WordCause {
   param($Word)
@@ -376,6 +405,111 @@ function Get-ApiFields {
   return , $out
 }
 
+# --- rule set 1, the gh and git half (fleet #471). The triage seat's gh calls are an allowlist, closed by
+# --- default and read from the same words rule set 2 reads, so a quoted verb, a wrapper, a flag before the
+# --- verb or an attached flag value changes nothing. Returns '' when the call is inside the seat's boundary,
+# --- else what the call is.
+function Get-SeatGhRefusal {
+  param($ArgList, [int]$VerbAt)
+  $sub = $ArgList[0].Text
+  $verb = ''
+  if ($VerbAt -lt $ArgList.Count -and $ArgList[$VerbAt].Inspectable) { $verb = $ArgList[$VerbAt].Text }
+  if ($sub -cin @('search', 'browse', 'help', 'version', 'status', '--version', '--help')) { return '' }
+  $reads = @{ issue = @('view', 'list', 'status'); pr = @('view', 'list', 'diff', 'checks', 'status'); repo = @('view', 'list'); label = @('list'); release = @('view', 'list'); run = @('view', 'list'); workflow = @('view', 'list'); auth = @('status') }
+  if ($reads.ContainsKey($sub) -and $verb -cin $reads[$sub]) { return '' }
+  if (($sub -ceq 'issue' -or $sub -ceq 'pr') -and $verb -ceq 'comment') {   # the body is rule set 2's
+    foreach ($aw in $ArgList) { if ($aw.Text -cmatch '^--delete-last') { return 'deleting a comment (--delete-last)' } }
+    return ''
+  }
+  if ($sub -ceq 'pr' -and $verb -ceq 'create') { return '' }                            # its docs PR
+  if ($sub -ceq 'issue' -and $verb -ceq 'edit') {
+    for ($x = $VerbAt + 1; $x -lt $ArgList.Count; $x++) {
+      $tx = $ArgList[$x].Text; $vw = $null; $val = ''
+      if ($tx -cmatch '^--(add|remove)-label$') { if (($x + 1) -lt $ArgList.Count) { $x++; $vw = $ArgList[$x]; $val = $vw.Text } }
+      elseif ($tx -cmatch '(?s)^--(add|remove)-label=(.*)$') { $vw = $ArgList[$x]; $val = $Matches[2] }
+      if ($null -eq $vw) { continue }
+      if (-not $vw.Inspectable) { return 'a label this guard cannot read (a variable or a substitution; name the label)' }
+      foreach ($label in ($val -split ',')) { if ($label.Trim() -match '^(wontfix|duplicate)$') { return 'the wontfix or duplicate label (a verdict)' } }
+    }
+    return ''
+  }
+  if ($sub -ceq 'api') {
+    $method = ''; $hasFields = $false; $endpoint = $null
+    for ($x = 1; $x -lt $ArgList.Count; $x++) {
+      $aw = $ArgList[$x]; $tx = $aw.Text
+      if ($tx -cmatch '^(-X|--method)$') {
+        $x++
+        if ($x -lt $ArgList.Count) { if (-not $ArgList[$x].Inspectable) { return 'a gh api call whose method this guard cannot read' }; $method = $ArgList[$x].Text }
+        continue
+      }
+      if ($tx -cmatch '^(?:--method=|-X=?)(.+)$') { if (-not $aw.Inspectable) { return 'a gh api call whose method this guard cannot read' }; $method = $Matches[1]; continue }
+      if ($tx -cmatch '^(-f|-F|--field|--raw-field|--input)$') { $hasFields = $true; $x++; continue }
+      if ($tx -cmatch '^(-f|-F).|^(--field|--raw-field|--input)=') { $hasFields = $true; continue }
+      if ($tx -cmatch '^(-H|-q|-t|-p|--header|--jq|--template|--hostname|--cache|--preview)$') { $x++; continue }
+      if ($tx -cmatch '^(-H|-q|-t|-p).|^(--header|--jq|--template|--hostname|--cache|--preview)=') { continue }
+      if ($tx -cmatch '^(-i|--include|--paginate|--slurp|--silent|--verbose)$') { continue }
+      # Closed by default: a grouped or unknown flag (-iXDELETE, -iH <value>) would hide a method or an endpoint.
+      if ($tx -match '^-') { return "a gh api flag this guard does not read ('$tx'; write each flag on its own)" }
+      if ($null -eq $endpoint) { $endpoint = $aw }
+    }
+    if ($null -ne $endpoint -and $endpoint.Inspectable -and $endpoint.Text -ceq 'graphql') {
+      $query = $null
+      foreach ($f in (Get-ApiFields $ArgList 1)) {
+        if ($f.InputFlag) { return 'a GraphQL call whose body this guard cannot read (--input)' }
+        if ($f.Name -ceq 'query') { if ($null -ne $query) { return 'a GraphQL call with more than one query field' }; $query = $f }
+      }
+      if ($null -eq $query -or -not $query.Word.Inspectable) { return 'a GraphQL call whose query this guard cannot read (pass it single-quoted, with -F for its variables)' }
+      $text = "$($query.Value)"
+      if ($query.Typed -and $text.StartsWith('@')) {
+        $qf = Read-GuardFile $text.Substring(1) $query.Word $tool "$($inp.cwd)"
+        if (-not $qf.Opened) { return "a GraphQL call whose query is in a file this guard could not open ($($qf.Shown))" }
+        $text = "$($qf.Text)"
+      }
+      if ($text -match '\bmutation\b') { return 'a GraphQL mutation' }
+      return ''
+    }
+    $m = $method.ToUpperInvariant()
+    if (-not $m) { $m = if ($hasFields) { 'POST' } else { 'GET' } }
+    if ($m -ceq 'GET') { return '' }
+    if ($null -eq $endpoint -or -not $endpoint.Inspectable) { return "a gh api $m call whose endpoint this guard cannot read (write the path out)" }
+    $ep = (($endpoint.Text -replace '^https://api\.github\.com', '') -replace '^/+', '') -replace '\?.*$', ''
+    if ($m -ceq 'POST' -and $ep -match '^repos/[^/]+/[^/]+/issues/\d+/(comments|dependencies/blocked_by)$') { return '' }
+    if ($m -ceq 'PATCH' -and $ep -match '^repos/[^/]+/[^/]+/issues/comments/\d+$') { return '' }
+    return "a gh api $m call to '$($endpoint.Text)'"
+  }
+  return "a 'gh $(("$sub $verb").Trim())' call"
+}
+# The seat pushes its docs/ branch and nothing else. $Words[$At] is the git command word. Returns '' unless
+# the words are a push it may not make.
+function Get-SeatPushRefusal {
+  param($Words, [int]$At)
+  $x = $At + 1
+  while ($x -lt $Words.Count) {
+    $tx = $Words[$x].Text
+    if ($tx -cmatch '^(-C|-c|--git-dir|--work-tree|--namespace)$') { $x += 2; continue }
+    if ($tx -match '^-') { $x++; continue }
+    break
+  }
+  if ($x -ge $Words.Count -or $Words[$x].Text -cne 'push') { return '' }
+  $names = @()
+  for ($y = $x + 1; $y -lt $Words.Count; $y++) {
+    $word = $Words[$y]; $tx = $word.Text
+    if ($word.Sentinel -or $tx -match '^\d*[<>]') { break }   # a redirect ends the arguments
+    if (-not $word.Inspectable) { return 'a git push with a word this guard cannot read (a variable or a substitution)' }
+    if ($tx -cmatch '^(--all|--mirror|--tags|--follow-tags|--delete|-d|--prune)$') { return "git push $tx" }
+    if ($tx -cmatch '^(--repo|--receive-pack|--exec|-o|--push-option|--recurse-submodules)$') { $y++; continue }
+    if ($tx -match '^-') { continue }
+    $names += $tx
+  }
+  if ($names.Count -lt 2) { return 'a git push that names no branch (git push -u origin docs/<slug>)' }
+  for ($y = 1; $y -lt $names.Count; $y++) {
+    $dst = $names[$y] -replace '^\+', ''
+    if ($dst.Contains(':')) { $dst = $dst.Substring($dst.LastIndexOf(':') + 1) }
+    if ($dst -notmatch '^(refs/heads/)?docs/[A-Za-z0-9._/-]+$') { return "a git push to '$($names[$y])', which is not a docs/ branch" }
+  }
+  return ''
+}
+
 # --- rule set 2: no session posts an Approval (every fleet role, sub-agents included) ---
 if ($tool -in @('Bash', 'PowerShell')) {
   $cmd = "$($inp.tool_input.command)"
@@ -396,6 +530,39 @@ if ($tool -in @('Bash', 'PowerShell')) {
   # guard cannot read (stdin, a command substitution, a variable, a splat, --input, a
   # GraphQL comment mutation or query it cannot read, a file it cannot open) is refused
   # on its own terms, never cleared.
+  # The seat's text patterns (fleet #471): a gh command, a git push, code that starts another process.
+  $seatGhText = '(?m)(^|[^\w.-])gh(\.exe)?["'']?\s+[A-Za-z-]'
+  $seatPushText = '(?m)(^|[^\w.-])git(\.exe)?\b[^|;&\r\n]{0,80}\bpush\b'
+  $seatSpawnText = 'child_process|process\.binding|process\.dlopen|subprocess|os\.system|os\.popen|os\.exec'
+  # A heredoc fed to an interpreter is a script, and its body is stripped below with every other heredoc: for the seat it is
+  # read here first. A heredoc written to a file or passed to gh is text and is not read (a comment body may quote a command).
+  if ($seatRole) {
+    foreach ($hm in [regex]::Matches($cmd, '(?m)^(?<pre>[^\r\n]*?)<<-?\s*(?<q>["'']?)(?<d>\w+)\k<q>(?<post>[^\r\n]*)\r?\n(?<body>[\s\S]*?)\r?\n[ \t]*\k<d>[ \t]*(?=\r?\n|$)')) {
+      $around = $hm.Groups['pre'].Value + ' ' + $hm.Groups['post'].Value
+      # An unquoted delimiter makes Bash run every $(...) and backtick in the body, whatever the heredoc is fed to.
+      if (-not $hm.Groups['q'].Value) {
+        foreach ($sub in [regex]::Matches($hm.Groups['body'].Value, '\$\((?<a>[^)]*)\)|`(?<b>[^`]*)`')) {
+          $inner = $sub.Groups['a'].Value + $sub.Groups['b'].Value
+          if ($inner -match $seatGhText -or $inner -match $seatPushText) { $reason = "a gh command or a git push inside $(...) or backticks in an unquoted heredoc is outside $seat's boundary: Bash runs it. Quote the delimiter (<<'EOF') for text, and run gh itself $cite" }
+        }
+      }
+      # Only the command that receives the heredoc counts: the last command before the << and, when the heredoc is piped on, the
+      # next stage (cat <<EOF | node -). Its first three words are looked at, so env X=1 node - is read and cat > sed.md is not.
+      $receiver = @($hm.Groups['pre'].Value -split '&&|\|\||;|\|')[-1]
+      $piped = if ($hm.Groups['post'].Value -match '^[^|;&]*\|\s*([^|;&]+)') { $Matches[1] } else { '' }
+      $fed = $false
+      foreach ($stage in @($receiver, $piped)) {
+        foreach ($word in @("$stage".Trim() -split '\s+' | Select-Object -First 3)) {
+          if ((($word -replace '^.*[\\/]', '') -replace '\.exe$', '') -match '^(bash|sh|zsh|dash|node|nodejs|bun|deno|python[\d.]*|py|perl|ruby|php|make|awk|sed|powershell|pwsh|cmd)$') { $fed = $true }
+        }
+      }
+      if (-not $fed) { continue }
+      $body = $hm.Groups['body'].Value
+      if ($body -match $seatGhText -or $body -match $seatPushText -or $body -match $seatSpawnText) {
+        $reason = "a script fed to an interpreter on a heredoc that runs gh, a git push or another process is outside $seat's boundary: this guard reads gh only as the command itself, so run the command directly $cite"
+      }
+    }
+  }
   $stripped = [regex]::Replace($cmd, '<<-?\s*(["'']?)(\w+)\1[^\r\n]*\r?\n[\s\S]*?\r?\n[ \t]*\2[ \t]*(?=\r?\n|$)', '#heredoc-stripped')
   $units = Read-ShellUnits $stripped $tool
   $mutationRx = '\b(?:add|update)\w*Comment|addPullRequestReview'
@@ -408,6 +575,8 @@ if ($tool -in @('Bash', 'PowerShell')) {
     $w[$k] = [pscustomobject]@{ Text = ($w[$k].Text -replace '^[{!]+', ''); Alt = $w[$k].Alt; Inspectable = $w[$k].Inspectable; Sentinel = $false }
     $g = -1
     $j = $k
+    $viaXargs = $false
+    $isDoor = $false
     while ($j -lt $w.Count) {
       $tx = $w[$j].Text
       if ($w[$j].Sentinel) { break }
@@ -442,6 +611,7 @@ if ($tool -in @('Bash', 'PowerShell')) {
         continue
       }
       if ($nm -eq 'xargs') {
+        $viaXargs = $true
         $j++
         while ($j -lt $w.Count -and $w[$j].Text -match '^-') { if ($w[$j].Text -cmatch '^(-I|-n|-P|-L|-s|-d|-E|-a|-l|-i)$') { $j++ }; $j++ }
         continue
@@ -456,12 +626,104 @@ if ($tool -in @('Bash', 'PowerShell')) {
         while ($j -lt $w.Count -and $w[$j].Text -match '^-') { $j++ }
         continue
       }
+      # fleet #471, rule set 1 (the triage seat; it fails closed): the seat runs no shell and no other command
+      # interpreter, so nothing reaches gh or git through a spelling this guard does not follow. In a week of real
+      # seat sessions the only such calls were three PowerShell sleeps. Inline node code (its JSON handling) passes
+      # unless it can start a process.
+      if ($seatRole) {
+        if ($tx -ceq '.' -or $nm -match '^(bash|sh|zsh|dash|ksh|fish|cmd|pwsh|powershell|eval|iex|Invoke-Expression|Start-Process|saps|start|source)$') {
+          $reason = "running a shell or another interpreter ($nm) is outside $seat's boundary: this guard reads the command line it is given, so run the command itself (to wait, run sleep in the background or end the turn: a worker's result wakes you) $cite"
+          break
+        }
+        if ($viaXargs -and ($nm -eq 'gh' -or $nm -eq 'git')) {
+          $reason = "xargs in front of $nm appends arguments this guard cannot read, which is outside $seat's boundary: run $nm itself with its arguments written out $cite"
+          break
+        }
+        # The door: node <FLEET_HOME>/bin/triage.js. Its --premise, --edits and --question quote tickets, so its arguments are text.
+        $isDoor = ($nm -match '^(node|nodejs)$') -and (($j + 1) -lt $w.Count) -and ((Normalize-Path $w[$j + 1].Text "$($inp.cwd)") -eq (Normalize-Path "$home_/bin/triage.js" ''))
+        # Only when every argument is readable: in a double-quoted --premise Bash runs backticks and $(...), so such a call is read by the net.
+        if ($isDoor -and @($w[($j + 1)..($w.Count - 1)] | Where-Object { -not $_.Inspectable }).Count -gt 0) { $isDoor = $false }
+        if ($isDoor) { break }
+        if ($nm -match '^(node|nodejs|bun|deno|python[\d.]*|py)$') {
+          for ($q = $j + 1; $q -lt $w.Count; $q++) {
+            if ($w[$q].Text -match $seatSpawnText) { $reason = "inline code that can start another process (child_process, subprocess) is outside $seat's boundary: run the command itself $cite" }
+          }
+          # no break: the net below still reads the code's text
+        }
+        if ($nm -eq 'git') {
+          $pushWhy = Get-SeatPushRefusal $w $j
+          if ($pushWhy) { $reason = "$pushWhy is outside $seat's boundary: it pushes its docs/ branch and nothing else (git push -u origin docs/<slug>), and opens docs PRs only $cite" }
+          break
+        }
+      }
+      # Every other role: a command line carried inside another interpreter (bash -lc "...", powershell -Command "...",
+      # cmd /c "...", eval "...", iex "...") is read as units of its own, as env -S is, so rule set 2 sees a comment
+      # posted through one. Best effort: a spelling this does not follow is left to the other rules, as before #471.
+      $nested = $null; $nestedTool = $tool; $nestedHit = $false
+      if ($nm -match '^(bash|sh|zsh|dash)$') {
+        $nestedHit = $true; $nestedTool = 'Bash'
+        for ($q = $j + 1; $q -lt $w.Count; $q++) {
+          if ($w[$q].Text -cmatch '^-[A-Za-z]*c[A-Za-z]*$') { if (($q + 1) -lt $w.Count) { $nested = @($w[$q + 1]) }; break }
+          if ($w[$q].Text -notmatch '^-') { break }
+        }
+      } elseif ($nm -match '^(pwsh|powershell)$') {
+        $nestedHit = $true; $nestedTool = 'PowerShell'
+        for ($q = $j + 1; $q -lt $w.Count; $q++) {
+          $ot = $w[$q].Text
+          if ($ot -match '^-(e|ec|en\w*)$') { break }                                                                     # -EncodedCommand: unreadable
+          if ($ot -match '^-(f|fi|fil|file)$') { break }                                                                  # a script file
+          if ($ot -match '^-(ex\w*|ep|w\w*|o\w*|i\w*|config\w*|v\w*|psc\w*|settings\w*|custom\w*)$') { $q++; continue }   # options that take a value
+          if ($ot -match '^-(c|co\w*)$') { $q++ } elseif ($ot -match '^-') { continue }                                   # -Command, else a switch
+          if ($q -lt $w.Count) { $nested = @($w[$q..($w.Count - 1)]) }                                                    # the command line (also the positional form)
+          break
+        }
+      } elseif ($nm -match '^(eval|iex|Invoke-Expression)$') {
+        $nestedHit = $true
+        if (($j + 1) -lt $w.Count) { $nested = @($w[($j + 1)..($w.Count - 1)]) }
+      } elseif ($nm -eq 'cmd') {
+        $j++
+        while ($j -lt $w.Count -and $w[$j].Text -match '^/{1,2}[A-Za-z]$') { $j++ }
+        if ($j -lt $w.Count -and $w[$j].Text -match '\s') { $nestedHit = $true; $nestedTool = 'Bash'; $nested = @($w[$j]) } else { continue }   # cmd /c gh ...: the words that follow are the command
+      }
+      if ($nestedHit) {
+        if ($null -ne $nested -and @($nested | Where-Object { -not $_.Inspectable }).Count -eq 0) {
+          foreach ($su in (Read-ShellUnits ((@($nested | ForEach-Object { $_.Text })) -join ' ') $nestedTool)) { [void]$units.Add($su) }
+        }
+        break
+      }
       if ($nm -eq 'gh') { $g = $j }
       break
     }
-    if ($g -lt 0) { continue }
+    if ($g -lt 0) {
+      # The seat's net (it fails closed on the text, as the flat rules it replaced did): gh, or git push, as an
+      # ARGUMENT of some other command is refused, whether it is a word of its own (find -exec gh, stdbuf gh, a
+      # wrapper this loop does not know) or sits inside a string (awk 'system("gh ...")', sed's e, a one-liner).
+      # The allowlist above reads gh only as the command. gh's own arguments are not read here, so a comment body
+      # may quote a command; nor is the command word's own text (a PowerShell here-string piped to a file is a body).
+      # Over-refusal is accepted: echo "run gh issue view" is refused too.
+      if ($seatRole -and -not $reason -and -not $isDoor) {
+        $sawGit = $false
+        for ($q = $k; $q -lt $w.Count; $q++) {
+          $wt = $w[$q].Text
+          $an = ($wt -replace '^.*[\\/]', '') -replace '\.exe$', ''
+          if ($q -ne $j -and ($an -eq 'gh' -or $wt -match $seatGhText)) { $reason = "a gh command passed as an argument of another command is outside $seat's boundary: this guard reads gh only as the command itself, so run gh directly (text for a comment goes in a file, written with the Write tool and passed with --body-file) $cite"; break }
+          # A shell named as an argument counts only with its command flag after it (find -exec bash -c ...): grep "powershell" file is a search.
+          $shellRuns = $false
+          if ($q -ne $j -and $an -match '^(bash|sh|zsh|dash|ksh|cmd|pwsh|powershell)$') { for ($s = $q + 1; $s -lt $w.Count -and $s -le $q + 6; $s++) { if ($w[$s].Text -cmatch '^(-[A-Za-z]*c[A-Za-z]*|-[Cc]ommand|-[Ee]ncodedCommand|/{1,2}[ckCK])$') { $shellRuns = $true } } }
+          if ($shellRuns) { $reason = "a shell ($an) passed as an argument of another command is outside $seat's boundary: run the command itself $cite"; break }
+          if ($q -ne $j -and $an -eq 'git') { $sawGit = $true }
+          if ($q -ne $j -and (($sawGit -and $an -eq 'push') -or $wt -match $seatPushText)) { $reason = "git push passed as an argument of another command is outside $seat's boundary: run git push itself, to a docs/ branch $cite"; break }
+        }
+      }
+      continue
+    }
     $args_ = @()
     if (($g + 1) -lt $w.Count) { $args_ = @($w[($g + 1)..($w.Count - 1)]) }
+    # gh accepts -R/--repo before the subcommand too (gh -R o/r issue comment ...): read past it, in every role (fleet #471).
+    while ($args_.Count -gt 0 -and $args_[0].Text -cmatch '^(-R|--repo)') {
+      $skip = if ($args_[0].Text -cmatch '^(-R|--repo)$') { 2 } else { 1 }
+      $args_ = if ($args_.Count -gt $skip) { @($args_[$skip..($args_.Count - 1)]) } else { @() }
+    }
     if ($args_.Count -eq 0) { continue }
     if ($tool -eq 'PowerShell') {
       foreach ($aw in $args_) { if ($aw.Text -ceq '--%') { $reason = Get-UninspectableReason 'a PowerShell stop-parsing (--%) argument list'; break } }
@@ -469,29 +731,18 @@ if ($tool -in @('Bash', 'PowerShell')) {
     }
     if (-not $args_[0].Inspectable) { $reason = Get-UninspectableReason (Get-WordCause $args_[0]); break }
     $sub = $args_[0].Text
-    # ADR 0017 (rule 1b, applied here because this loop already resolved gh.exe paths and
-    # wrappers): the Arbiter and its workers may only READ through gh. Anything else (a
-    # comment, an edit, a close, a merge, a label, a non-GET api call, a field on an api
-    # call) is refused; a Verdict goes through node bin/triage.js verdict.
-    if ($role -eq 'arbiter') {
-      $ro = $false
-      if ($sub -in @('issue', 'pr', 'repo', 'label', 'release', 'run', 'workflow')) {
-        $ro = ($args_.Count -ge 2 -and $args_[1].Inspectable -and $args_[1].Text -cin @('view', 'list', 'diff', 'checks', 'status'))
-      } elseif ($sub -in @('auth', 'search', 'browse', 'help', 'version')) { $ro = $true
-      } elseif ($sub -eq 'api') {
-        $ro = $true
-        foreach ($aw in $args_) { if ($aw.Inspectable -and $aw.Text -ceq 'graphql') { $ro = $true } }
-        for ($x = 1; $x -lt $args_.Count; $x++) {
-          $tx = $args_[$x].Text
-          if (-not $args_[$x].Inspectable) { $ro = $false; break }
-          if ($tx -ceq 'graphql') { break }   # a mutation is refused below; a query is a read
-          if ($tx -cmatch '^(-X|--method)$') { if (($x + 1) -ge $args_.Count -or $args_[$x + 1].Text -cne 'GET') { $ro = $false; break }; $x++; continue }
-          if ($tx -cmatch '^(-X|--method)=(.+)$') { if ($Matches[2] -cne 'GET') { $ro = $false; break }; continue }
-          if ($tx -cmatch '^(-f|-F|--field|--raw-field|--input)(=|$)') { $ro = $false; break }
-        }
-      }
-      if (-not $ro) {
-        $reason = "a gh call that is not a read ('gh $sub ...') is outside the Arbiter's boundary: it reads issues and PRs (view, list, diff, checks, a GET api call) and decides only through the door; verdicts go through 'node $($home_ -replace '\\', '/')/bin/triage.js verdict' (ADR 0017; rollback flag state/flags/principal-guard-off)"
+    # gh accepts -R/--repo between a subcommand and its verb: the verb is the first word after them (fleet #471).
+    $vi = 1
+    while ($vi -lt $args_.Count) {
+      if ($args_[$vi].Text -cmatch '^(-R|--repo)$') { $vi += 2; continue }
+      if ($args_[$vi].Text -cmatch '^(--repo=|-R.)') { $vi++; continue }
+      break
+    }
+    # Rule set 1, the gh half: applied here because this loop already resolved gh.exe paths, wrappers and quoting.
+    if ($seatRole) {
+      $seatWhy = Get-SeatGhRefusal $args_ $vi
+      if ($seatWhy) {
+        $reason = "$seatWhy is outside $seat's boundary: through gh it reads (view, list, diff, checks, a GET api call, a GraphQL query), comments (gh issue comment, gh pr comment), edits an issue's body, labels and blocked-by edge (gh issue edit) and opens its docs PR (gh pr create); closing, merging, wontfix and duplicate are Cory's, and a Verdict goes through node bin/triage.js verdict $cite"
         break
       }
     }
@@ -499,8 +750,8 @@ if ($tool -in @('Bash', 'PowerShell')) {
     $ai = 1
     $epUnins = $null
     if ($sub -eq 'issue' -or $sub -eq 'pr') {
-      if ($args_.Count -ge 2 -and -not $args_[1].Inspectable) { $reason = Get-UninspectableReason (Get-WordCause $args_[1]); break }
-      if ($args_.Count -ge 2 -and $args_[1].Text -eq 'comment') { $kind = 'cmt'; $ai = 2 }
+      if ($args_.Count -gt $vi -and -not $args_[$vi].Inspectable) { $reason = Get-UninspectableReason (Get-WordCause $args_[$vi]); break }
+      if ($args_.Count -gt $vi -and $args_[$vi].Text -eq 'comment') { $kind = 'cmt'; $ai = $vi + 1 }
     } elseif ($sub -eq 'api') {
       $graphql = $false; $endpoint = $false; $epWord = $null; $epSeen = $false
       $valueFlags = '^(-f|-F|-H|-X|-q|-t|-p|--field|--raw-field|--header|--method|--jq|--template|--hostname|--cache|--preview|--input)$'
@@ -589,7 +840,7 @@ if ($tool -in @('Bash', 'PowerShell')) {
         break
       }
       if ("$body" -match '^(?:\s|\uFEFF|\\n)*re-?propose\b') {
-        $reason = "a comment that begins 'Re-propose' is the tenant owner's ask for a new Triage proposal and no fleet session may post one under any role (fleet#55): a re-proposal ask is the owner's alone, bin/triage.js recognises it by shape and author, and this guard is the second lock. Say what you mean in other words ('the scope changed; the Principal should look again') or leave the ask to Cory $cite"
+        $reason = "a comment that begins 'Re-propose' is the tenant owner's ask for a new Triage proposal and no fleet session may post one under any role (fleet#55): a re-proposal ask is the owner's alone, bin/triage.js recognises it by shape and author, and this guard is the second lock. Say what you mean in other words ('the scope changed; the Arbiter should look again') or leave the ask to Cory $cite"
         break
       }
       # fleet#208: matched exactly like Approved (case-insensitive, leading whitespace or a literal \n skipped, first word only).
@@ -597,9 +848,9 @@ if ($tool -in @('Bash', 'PowerShell')) {
         $reason = "a comment that begins 'Veto' is the tenant owner's withdrawal of a Bounded-authority ready (CONTEXT.md **Veto**) and no fleet session may post one under any role: a Veto is the owner's alone, bin/triage.js recognises it by shape and author, and this guard is the second lock. Say what you mean in other words ('the lead is holding this ticket', 'this ready is wrong because ...') or leave the Veto to Cory $cite"
         break
       }
-      # ADR 0017: a Verdict is the Arbiter's alone, matched like Approved (first word, or a '## Verdict' heading).
-      if ($role -ne 'arbiter' -and ("$body" -match '^(?:\s|\uFEFF|\\n)*(?:endorsed\b|returned\b|escalated\s*:|##\s*verdict\b)')) {
-        $reason = "a comment that begins 'Endorsed', 'Returned', 'Escalated:' or '## Verdict' is the Arbiter's Verdict on a Triage proposal (CONTEXT.md **Verdict**, ADR 0017) and no other fleet role may post one: an Endorsement is a Ruling, bin/triage.js recognises it by shape and author, and this guard is the second lock. Say what you mean in other words ('the lead agrees with the proposal', 'sent back to the IC') or leave the decision to the Arbiter $cite"
+      # ADR 0017: a Verdict is the Arbiter's alone and goes through the door, never a comment by hand, in every role (fleet #471). Matched like Approved (first word, or a '## Verdict' heading).
+      if ("$body" -match '^(?:\s|\uFEFF|\\n)*(?:endorsed\b|returned\b|escalated\s*:|##\s*verdict\b)') {
+        $reason = "a comment that begins 'Endorsed', 'Returned', 'Escalated:' or '## Verdict' is the Arbiter's Verdict on a Triage proposal (CONTEXT.md **Verdict**, ADR 0017) and no fleet session posts one by hand, the Arbiter included (its Verdict goes through 'node bin/triage.js verdict'): an Endorsement is a Ruling, bin/triage.js recognises it by shape and author, and this guard is the second lock. Say what you mean in other words ('the lead agrees with the proposal', 'sent back to the IC') or leave the decision to the Arbiter $cite"
         break
       }
     }
@@ -658,59 +909,11 @@ if (-not $reason -and $tool -in @('Bash', 'PowerShell')) {
   }
 }
 
-# --- rule set 1b (ADR 0017): the Arbiter's write and action boundary ---
-if (-not $reason -and $role -eq 'arbiter') {
-  $door = "verdicts go through 'node $($home_ -replace '\\', '/')/bin/triage.js verdict' (ADR 0017; rollback flag state/flags/principal-guard-off)"
-  $homeN = Normalize-Path $home_ ''
-  $profileN = Normalize-Path $env:USERPROFILE ''
-  $tempN = Normalize-Path ([IO.Path]::GetTempPath()) ''
-  $arRepo = ''
-  try { if ($tenant) { $arRepo = (Get-Content "$home_\tenants\$tenant.json" -Raw -Encoding UTF8 | ConvertFrom-Json).repo } } catch {}
-  $arRepoN = Normalize-Path $arRepo ''
-  if ($tool -in @('Edit', 'Write', 'NotebookEdit', 'MultiEdit')) {
-    $target = "$($inp.tool_input.file_path)"; if (-not $target) { $target = "$($inp.tool_input.notebook_path)" }
-    $targetN = Normalize-Path $target "$($inp.cwd)"
-    $ok = $false
-    if ($profileN -and $targetN -match "^$(Escape-Rx $profileN)/\.claude/") { $ok = $true }
-    if ($tenant -and $targetN -match "^$(Escape-Rx $homeN)/state/status/ar-$(Escape-Rx $tenant.ToLowerInvariant())\.md$") { $ok = $true }
-    # The temp allowance never reaches inside the fleet or the tenant repo (a repo that lives under temp, as the test fixture does, gets no pass).
-    $arInside = $targetN.StartsWith("$homeN/") -or ($arRepoN -and $targetN.StartsWith("$arRepoN/"))
-    if (-not $ok -and $tempN -and -not $arInside -and $targetN -match "^$(Escape-Rx $tempN)/") { $ok = $true }
-    if (-not $ok) { $reason = "the Arbiter writes only its own status file (state/status/ar-<tenant>.md), its own memory and the temp directory; '$target' is none of those. It edits no repository and no ledger: $door" }
-  } elseif ($tool -in @('Bash', 'PowerShell')) {
-    $flat = "$($inp.tool_input.command)" -replace '\s+', ' '
-    $bareRunner = $null
-    foreach ($runner in @(
-      @{ re = '(^|[\s;&|(])npm\s+(test|t|run\s+test(:server)?)\b(?<rest>[^;&|]*)';  what = 'the bare test suite (npm test with no file)' },
-      @{ re = '(^|[\s;&|(])npx\s+jest\b(?<rest>[^;&|]*)';                           what = 'the bare jest suite (npx jest with no path)' },
-      @{ re = '(^|[\s;&|(])node\s+--test\b(?<rest>[^;&|]*)';                        what = 'the bare node test runner (node --test with no file)' }
-    )) {
-      if ($flat -match $runner.re) {
-        $namesFile = $false
-        foreach ($token in ("$($Matches['rest'])" -split '\s+' | Where-Object { $_ -and $_ -ne '--' })) { if ($token -match '[/\\]' -or $token -match '\.[jt]sx?$') { $namesFile = $true; break } }
-        if (-not $namesFile) { $bareRunner = $runner.what; break }
-      }
-    }
-    if ($bareRunner) { $reason = "$bareRunner is outside the Arbiter's boundary: it may run ONE named test file (npm test -- <path>, node --test <file>) to confirm a red-tell and nothing wider; $door" }
-    foreach ($r in @(
-      @{ re = '(^|[\s;&|(/\\"''])gh(\.exe)?["'']?\s+(-R\s+\S+\s+)?(issue|pr)\s+(-R\s+\S+\s+)?comment\b';       what = 'a comment posted by hand' },
-      @{ re = '(^|[\s;&|(/\\"''])gh(\.exe)?["'']?\s+(-R\s+\S+\s+)?issue\s+(-R\s+\S+\s+)?(edit|close|delete|reopen|transfer)\b'; what = 'an issue edit, label change, close or reopen' },
-      @{ re = '(^|[\s;&|(/\\"''])gh(\.exe)?["'']?\s+(-R\s+\S+\s+)?pr\s+(-R\s+\S+\s+)?(merge|close|review|edit|ready)\b';        what = 'a pull request merge, close, review or edit' },
-      @{ re = '(^|[\s;&|(])git(\s+-[Cc]\s+\S+|\s+--?\S+)*\s+push\b';                                        what = 'a git push (the Arbiter opens no PR)' },
-      @{ re = '(^|[\s;&|(])(bash|sh|zsh|dash|pwsh|powershell|cmd)(\.exe)?\s+(-c|-Command|-command|-EncodedCommand|//c|/c)\b|(^|[\s;&|(])(iex|Invoke-Expression|Start-Process)\b'; what = 'a nested interpreter (this guard reads one command line)' },
-      @{ re = '(^|[\s;&|(])npm\s+(run\s+)?test:server:(all|sweep)\b';                   what = 'the long server suite' },
-      @{ re = '(^|[\s;&|(])(node|npm\s+run|npx)\s+\S*sync-[a-z]';                      what = 'a sync-* script (production data, API quota)' }
-    )) {
-      if ($reason) { break }
-      if ($flat -match $r.re) { $reason = "$($r.what) is outside the Arbiter's boundary: it decides and the door records, posts and pages; it applies no label, posts no Ruling, merges and closes nothing; $door" }
-    }
-  } elseif ($tool -like 'mcp__claude_ai_Supabase__*' -or $tool -like 'mcp__claude_ai_Netlify__*updater*' -or $tool -like 'mcp__claude_ai_Netlify__*deploy*' -or $tool -like 'mcp__claude_ai_Netlify__import*') {
-    $reason = "'$tool' reaches production data or a deploy; the Arbiter reads code and tickets, never the shared Supabase database or Netlify; $door"
-  }
-}
-
-# --- rule set 1: the Principal's write and action boundary ---
-if (-not $reason -and $role -eq 'principal') {
+# --- rule set 1: the triage seat's write and action boundary. The Arbiter since fleet #471 (one-pass triage);
+# --- the retired Principal role keeps the same rules.
+if (-not $reason -and $role -in @('principal', 'arbiter')) {
+  $seat = if ($role -eq 'arbiter') { 'the Arbiter' } else { 'the Principal' }
+  $statusPrefix = if ($role -eq 'arbiter') { 'ar' } else { 'pe' }
   $repo = ''
   try { if ($tenant) { $repo = (Get-Content "$home_\tenants\$tenant.json" -Raw -Encoding UTF8 | ConvertFrom-Json).repo } } catch {}
   $repoN = Normalize-Path $repo ''
@@ -728,9 +931,10 @@ if (-not $reason -and $role -eq 'principal') {
   }
   $insideRules += "^$(Escape-Rx $homeN)/docs/adr/[^/]+\.md$"
   $insideRules += "^$(Escape-Rx $homeN)/context\.md$"
-  if ($tenant) { $insideRules += "^$(Escape-Rx $homeN)/state/status/pe-$(Escape-Rx $tenant.ToLowerInvariant())\.md$" }
+  if ($tenant) { $insideRules += "^$(Escape-Rx $homeN)/state/status/$statusPrefix-$(Escape-Rx $tenant.ToLowerInvariant())\.md$" }
   $outsideRules = @()
-  if ($profileN) { $outsideRules += "^$(Escape-Rx $profileN)/\.claude/" }
+  # Its memory and plans only. ~/.claude as a whole also holds agents/ (a junction to the fleet's role files), settings.json and CLAUDE.md.
+  if ($profileN) { $outsideRules += "^$(Escape-Rx $profileN)/\.claude/(agent-memory/|plans/|projects/[^/]+/memory/)" }
   if ($tempN) { $outsideRules += "^$(Escape-Rx $tempN)/" }
 
   if ($tool -in @('Edit', 'Write', 'NotebookEdit', 'MultiEdit')) {
@@ -739,11 +943,11 @@ if (-not $reason -and $role -eq 'principal') {
     $inside = ($repoN -and $targetN.StartsWith("$repoN/")) -or $targetN.StartsWith("$homeN/")
     $ok = $false
     # Its own memory first (user-scope, ~/.claude): never inside a repo or the fleet by layout.
-    if ($profileN -and $targetN -match "^$(Escape-Rx $profileN)/\.claude/") { $ok = $true }
+    if ($profileN -and $targetN -match "^$(Escape-Rx $profileN)/\.claude/(agent-memory/|plans/|projects/[^/]+/memory/)") { $ok = $true }
     $allowed = if ($inside) { $insideRules } else { $outsideRules }
     foreach ($rx in $allowed) { if ($ok) { break }; if ($targetN -match $rx) { $ok = $true; break } }
     if (-not $ok) {
-      $reason = "the Principal writes only ADR and glossary proposals (docs/adr/*.md, CONTEXT.md or GLOSSARY.md in the tenant repo, CONTEXT.md in the fleet), its own status file (state/status/pe-<tenant>.md) and its own memory (the triage ledger is written through bin/triage.js only); '$target' is none of those. Product code is an IC's: put the change in the proposal's Scope and Red-tell for the IC $cite"
+      $reason = "$seat writes only ADR and glossary proposals (docs/adr/*.md, CONTEXT.md or GLOSSARY.md in the tenant repo, CONTEXT.md in the fleet), its own status file (state/status/$statusPrefix-<tenant>.md) and its own memory (the triage ledger is written through bin/triage.js only); '$target' is none of those. Product code is an IC's: put the change in the proposal's Scope and Red-tell for the IC $cite"
     }
   } elseif ($tool -in @('Bash', 'PowerShell')) {
     $cmd = "$($inp.tool_input.command)"
@@ -766,23 +970,21 @@ if (-not $reason -and $role -eq 'principal') {
     $rules = @(
       @{ re = '(^|[\s;&|(])npm\s+(run\s+)?test:server:(all|sweep)\b';                                             what = 'the long server suite (test:server:all / :sweep, 35 to 42 minutes)' },
       @{ re = '(^|[\s;&|(])(node|npm\s+run|npx)\s+\S*sync-[a-z]';                                                what = 'a sync-* script (production data, API quota)' },
-      @{ re = '(^|[\s;&|(])gh\s+issue\s+(close|delete|reopen)\b';                                                 what = 'closing, deleting or reopening an issue' },
-      @{ re = '(^|[\s;&|(])gh\s+pr\s+(merge|close)\b';                                                            what = 'merging or closing a pull request' },
-      @{ re = '(^|[\s;&|(])gh\s+(issue|pr)\s+edit\b.*--(add|remove)-label\s+\S*\b(wontfix|duplicate)\b';          what = 'the wontfix or duplicate label (a verdict, never the Principal''s)' },
-      @{ re = '(^|[\s;&|(])gh\s+issue\s+edit\b.*--add-label\s+\S*\b(ready-for-agent|ready-for-human|needs-info)\b'; what = $null; approvalGated = $true },
-      @{ re = '(^|[\s;&|(])git\s+push\b(?![^;&|]*\bdocs/)';                                                       what = 'a git push to a branch outside docs/ (the Principal opens docs PRs only)' }
+      @{ re = '(^|[\s;&|(])gh\s+issue\s+edit\b.*--add-label\s+\S*\b(ready-for-agent|ready-for-human|needs-info)\b'; what = $null; approvalGated = $true }
+      # Closes, merges, labels, gh api writes, pushes and nested interpreters are read from the tokenized words
+      # in rule set 2's loop (Get-SeatGhRefusal, Get-SeatPushRefusal), never from flat text (fleet #471).
     )
-    if ($bareRunner) { $reason = "$bareRunner is outside the Principal's boundary: it may run ONE named test file (npm test -- <path>, node --test <file>) to confirm a red-tell and write everything else into the proposal's Repro: line for the IC; closing, merging, wontfix and duplicate are Cory's $cite" }
+    if ($bareRunner) { $reason = "$bareRunner is outside $seat's boundary: it may run ONE named test file (npm test -- <path>, node --test <file>) to confirm a red-tell and write everything else into the proposal's Repro: line for the IC; closing, merging, wontfix and duplicate are Cory's $cite" }
     foreach ($r in $rules) {
       if ($reason) { break }
-      if ($r.approvalGated) { continue }   # routing labels are allowed here; the Approval that permits them is checked by the Principal against the ledger (triage.js record refuses a finalize with no approval)
+      if ($r.approvalGated) { continue }   # routing labels are allowed here; the Approval that permits them is checked by the seat against the ledger (triage.js record refuses a finalize with no approval)
       if ($flat -match $r.re) {
-        $reason = "$($r.what) is outside the Principal's boundary: it may run ONE named test file (npm test -- <path>, node --test <file>) to confirm a red-tell and write everything else into the proposal's Repro: line for the IC; closing, merging, wontfix and duplicate are Cory's $cite"
+        $reason = "$($r.what) is outside $seat's boundary: it may run ONE named test file (npm test -- <path>, node --test <file>) to confirm a red-tell and write everything else into the proposal's Repro: line for the IC; closing, merging, wontfix and duplicate are Cory's $cite"
         break
       }
     }
   } elseif ($tool -like 'mcp__claude_ai_Supabase__*' -or $tool -like 'mcp__claude_ai_Netlify__*updater*' -or $tool -like 'mcp__claude_ai_Netlify__*deploy*' -or $tool -like 'mcp__claude_ai_Netlify__import*') {
-    $reason = "'$tool' reaches production data or a deploy; the Principal reads code and tickets, never the shared Supabase database or Netlify. Name the query or check in the proposal's Repro: line for the IC $cite"
+    $reason = "'$tool' reaches production data or a deploy; $seat reads code and tickets, never the shared Supabase database or Netlify. Name the query or check in the proposal's Repro: line for the IC $cite"
   }
 }
 

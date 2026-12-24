@@ -204,6 +204,18 @@ try {
   Assert-True ($out6c -notmatch 'zz-first-category') 'a notice older than a week must be gone at session start'
   Assert-True ($out6c -match 'IC-BOARD-KEEPER') 'expiry drops only the categories paragraph'
 
+  # Case 7 (fleet #471): the Arbiter is the one triage seat. Its start text names the verdict frontier (--role arbiter),
+  # the triage frontier (plain), and the verdict door.
+  $outArb = Run-Hook 'ar-endzone' 'arbiter' 'endzone'
+  Assert-True ($outArb -match "triage\.js frontier --root [^']+ --tenant endzone --role arbiter") "the arbiter start text must name the verdict frontier with --role arbiter :: $outArb"
+  Assert-True ($outArb -match "triage\.js frontier --root [^']+ --tenant endzone'") "the arbiter start text must name the plain triage frontier :: $outArb"
+  Assert-True ($outArb -match 'verdict') 'the arbiter start text must name the verdict door'
+  # fleet #471 (ruling 13 follow-up): the retired principal is told so, and no frontier text is given to it.
+  $outPe = Run-Hook 'pe-endzone' 'principal' 'endzone'
+  Assert-True ($outPe -match 'Principal: this role is retired \(fleet #471, one-pass triage\)') "the principal start text must say the role is retired :: $outPe"
+  Assert-True ($outPe -notmatch 'your frontier') "the retired principal's start text must not say 'your frontier' :: $outPe"
+  Assert-True ($outPe -notmatch 'continues you') "the retired principal's start text must not say 'continues you' :: $outPe"
+
   Write-Output 'session-start tests passed'
 } finally {
   foreach ($v in $saved.Keys) { [Environment]::SetEnvironmentVariable($v, $saved[$v]) }

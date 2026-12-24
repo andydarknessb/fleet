@@ -26,7 +26,7 @@ function Set-Heartbeat { param([string]$Name, [double]$AgeMinutes)
 function Set-AgentsRows { param([string]$Json) Write-Utf8 "$testRoot\mock-agents.json" $Json }
 function Run-Watchdog { $out = & "$testRoot\bin\watchdog.ps1" -NoToast | Out-String; ($out.Trim() -split "`n")[-1] | ConvertFrom-Json }
 function Run-Check { & "$testRoot\bin\sentinel-check.ps1" -ReportPath "$testRoot\check-report.json" | Out-Null; Get-Content "$testRoot\check-report.json" -Raw | ConvertFrom-Json }
-function Run-RotateDry { $out = & "$testRoot\bin\rotate-real.ps1" -Name 'pe-test' -Wake 'fixture' -DryRun -NoReconcile | Out-String; @(((($out.Trim() -split "`n")[-1]) | ConvertFrom-Json).outcomes | Where-Object { $_.name -eq 'pe-test' })[0] }
+function Run-RotateDry { $out = & "$testRoot\bin\rotate-real.ps1" -Name 'ar-test' -Wake 'fixture' -DryRun -NoReconcile | Out-String; @(((($out.Trim() -split "`n")[-1]) | ConvertFrom-Json).outcomes | Where-Object { $_.name -eq 'ar-test' })[0] }
 function Get-RotateCalls { if (Test-Path "$testRoot\rotate-calls.txt") { @(Get-Content "$testRoot\rotate-calls.txt") } else { @() } }
 function Reset-Wake { Remove-Item "$testRoot\state\watchdog\frontier-wake.json", "$testRoot\state\watchdog\triage-wake.json", "$testRoot\rotate-calls.txt" -ErrorAction SilentlyContinue }
 # A job as the daemon keeps it: state.json (the model's last state report, when the
@@ -55,14 +55,14 @@ try {
   # bin/rotate.ps1 below is the mock the watchdog's wakes call.
   [IO.File]::Copy("$sourceRoot\bin\rotate.ps1", "$testRoot\bin\rotate-real.ps1")
 
-  Write-Utf8 "$testRoot\roster.json" '{"cap":6,"sessions":[{"name":"dispatcher","role":"dispatcher","parent":"cory"},{"name":"pl-test","role":"project-lead","parent":"dispatcher","tenant":"test"},{"name":"pe-test","role":"principal","parent":"dispatcher","tenant":"test"}]}'
+  Write-Utf8 "$testRoot\roster.json" '{"cap":6,"sessions":[{"name":"dispatcher","role":"dispatcher","parent":"cory"},{"name":"pl-test","role":"project-lead","parent":"dispatcher","tenant":"test"},{"name":"ar-test","role":"arbiter","parent":"dispatcher","tenant":"test"}]}'
   $tenant = [ordered]@{ name = 'test'; repo = "$testRoot\repo"; github = 'owner/repo'; defaultBranch = 'master'; releaseBranch = 'master'; branchPrefix = 'fleet/'; readyLabel = 'ready-for-agent'; maxIcs = 2; ownerLogin = 'cory-owner' }
   Write-Utf8 "$testRoot\tenants\test.json" ($tenant | ConvertTo-Json -Compress)
   Write-Utf8 "$testRoot\state\skip\test.json" '{"issues":{},"prs":{}}'
   Write-Utf8 "$testRoot\config\cycle.json" '{"supervisor":{"pageKinds":["stray"]},"frontierWake":{"cooldownMinutes":60,"sources":["outbox"]}}'
   Write-Utf8 "$testRoot\state\flags\sentinel-off" 'fleet #149 fixture'
-  Write-Utf8 "$testRoot\state\flags\principal-live" 'fleet #149 fixture'
-  Write-Utf8 "$testRoot\state\roster.json" ('{"sessions":[{"name":"pl-test","role":"project-lead","tenant":"test","status":"active","launchedAt":"' + (Get-Iso 600) + '"},{"name":"pe-test","role":"principal","tenant":"test","parent":"dispatcher","status":"active","launchedAt":"' + (Get-Iso 600) + '"}]}')
+  Write-Utf8 "$testRoot\state\flags\arbiter-live" 'fleet #149 fixture'
+  Write-Utf8 "$testRoot\state\roster.json" ('{"sessions":[{"name":"pl-test","role":"project-lead","tenant":"test","status":"active","launchedAt":"' + (Get-Iso 600) + '"},{"name":"ar-test","role":"arbiter","tenant":"test","parent":"dispatcher","status":"active","launchedAt":"' + (Get-Iso 600) + '"}]}')
   & git -C "$testRoot\repo" init --quiet
   $env:FLEET_GITHUB_ISSUES_FIXTURE = "$testRoot\issues-fixture.json"
   Write-Utf8 $env:FLEET_GITHUB_ISSUES_FIXTURE '[]'
@@ -80,23 +80,24 @@ try {
   Set-Heartbeat 'dispatcher' 2
   New-Job 'job-d' 'done' 2 0 @()
   $dispRow = New-Row 'job-d' 'dispatcher' 'idle' 11
-  Set-AgentsRows ('[' + $dispRow + ',' + (New-Row 'job-p' 'pl-test' 'busy' 13) + ',' + (New-Row 'job-pe' 'pe-test' 'busy' 14) + ']')
+  Set-AgentsRows ('[' + $dispRow + ',' + (New-Row 'job-p' 'pl-test' 'busy' 13) + ',' + (New-Row 'job-ar' 'ar-test' 'busy' 14) + ']')
 
-  # Case B1 (the 2026-09-24 18:53Z shape): the principal and the lead each ended
+  # Case B1 (the 2026-09-24 18:53Z shape): the Arbiter seat and the lead each ended
   # their turn 8h ago with shell loops still in flight. The daemon says busy, the
   # heartbeat is 8h stale, and there is work for both. Both are woken.
   Reset-Wake
-  New-Job 'job-pe' 'done' 480 2 @('local_bash', 'local_bash')
+  New-Job 'job-ar' 'done' 480 2 @('local_bash', 'local_bash')
   New-Job 'job-p' 'working' 480 1 @('local_bash')
-  Set-Heartbeat 'pe-test' 480
+  Set-Heartbeat 'ar-test' 480
   Set-Heartbeat 'pl-test' 480
   $b1 = Run-Watchdog
   $t1 = Get-TenantEntry $b1.triageWakes
   $f1 = Get-TenantEntry $b1.frontierWakes
   Assert-True ($b1.mode -eq 'live') "the fixture must run live (got $($b1.mode): $($b1.modeReason))"
-  Assert-True ($t1.decision -eq 'woken') "B1: a principal busy only with background tasks must get the triage wake (got $($t1.decision): $($t1.reason); frontierError=$($t1.frontierError))"
+  Assert-True ($t1.decision -eq 'woken') "B1: an Arbiter seat busy only with background tasks must get the triage wake (got $($t1.decision): $($t1.reason); frontierError=$($t1.frontierError))"
   Assert-True ($f1.decision -eq 'woken') "B1: a lead busy only with background tasks must get the frontier wake (got $($f1.decision): $($f1.reason))"
-  Assert-True (@(Get-RotateCalls | Where-Object { $_ -like 'pe-test|*' }).Count -eq 1 -and @(Get-RotateCalls | Where-Object { $_ -like 'pl-test|*' }).Count -eq 1) "B1: one rotate.ps1 -Wake each (got $(@(Get-RotateCalls) -join '; '))"
+  Assert-True (@(Get-RotateCalls).Count -eq 2 -and @(Get-RotateCalls | Where-Object { $_ -like 'ar-test|*' }).Count -eq 1 -and @(Get-RotateCalls | Where-Object { $_ -like 'pl-test|*' }).Count -eq 1) "B1: one rotate.ps1 -Wake each and no other (got $(@(Get-RotateCalls) -join '; '))"
+  Assert-True ((Get-TenantEntry $b1.arbiterWakes).decision -ne 'woken') "B1: the Arbiter twin must not wake the seat again this tick (got $((Get-TenantEntry $b1.arbiterWakes).decision): $((Get-TenantEntry $b1.arbiterWakes).reason))"
   Assert-True (@($b1.conditions | Where-Object { "$_" -like 'busy-stale:*' }).Count -eq 0) "B1: a session woken this tick is being healed, not busy-stale (got $(@($b1.conditions) -join ','))"
 
   # Case B2: the stale-heartbeat respawn must not skip that row as busy either.
@@ -110,12 +111,12 @@ try {
   # Case B4 (control, genuinely mid-turn): the same kind of task in flight, but the
   # job reported a minute ago. Nothing wakes, respawns, rotates or pages it.
   Reset-Wake
-  New-Job 'job-pe' 'working' 1 1 @('local_bash')
+  New-Job 'job-ar' 'working' 1 1 @('local_bash')
   New-Job 'job-p' 'working' 1 1 @('local_bash')
   $b4 = Run-Watchdog
   $t4 = Get-TenantEntry $b4.triageWakes
   $f4 = Get-TenantEntry $b4.frontierWakes
-  Assert-True ($t4.decision -eq 'none' -and "$($t4.reason)" -match 'busy') "B4: a principal mid-turn must not be woken (got $($t4.decision): $($t4.reason))"
+  Assert-True ($t4.decision -eq 'none' -and "$($t4.reason)" -match 'busy') "B4: an Arbiter seat mid-turn must not be woken (got $($t4.decision): $($t4.reason))"
   Assert-True ($f4.decision -eq 'none' -and "$($f4.reason)" -match 'busy') "B4: a lead mid-turn must not be woken (got $($f4.decision): $($f4.reason))"
   Assert-True (@(Get-RotateCalls).Count -eq 0) 'B4: no rotate.ps1 call for a session mid-turn'
   Assert-True (@($b4.conditions | Where-Object { "$_" -like 'busy-stale:*' }).Count -eq 0) "B4: a session mid-turn raises no busy-stale condition (got $(@($b4.conditions) -join ','))"
@@ -127,55 +128,57 @@ try {
   # Case B5 (control, a subagent in flight): a task kind that ends in a turn of its
   # own is not a leak by this rule, however quiet. Still busy.
   Reset-Wake
-  New-Job 'job-pe' 'done' 480 1 @('local_agent')
+  New-Job 'job-ar' 'done' 480 1 @('local_agent')
   New-Job 'job-p' 'done' 480 2 @('local_bash', 'local_agent')
   $b5 = Run-Watchdog
-  Assert-True ((Get-TenantEntry $b5.triageWakes).decision -eq 'none') "B5: a principal with a subagent in flight is still busy (got $((Get-TenantEntry $b5.triageWakes).decision))"
+  Assert-True ((Get-TenantEntry $b5.triageWakes).decision -eq 'none') "B5: an Arbiter seat with a subagent in flight is still busy (got $((Get-TenantEntry $b5.triageWakes).decision))"
   Assert-True ((Get-TenantEntry $b5.frontierWakes).decision -eq 'none') "B5: a lead with a subagent in flight is still busy (got $((Get-TenantEntry $b5.frontierWakes).decision))"
+  Assert-True (@(Get-RotateCalls).Count -eq 0) 'B5: no rotate.ps1 call for a seat or a lead with a subagent in flight (the Arbiter twin included)'
   # ... but silent 8h mid-turn with a stale heartbeat, nothing can act on it: it pages.
-  Assert-True ((@($b5.conditions) -contains 'busy-stale:pe-test') -and (@($b5.conditions) -contains 'busy-stale:pl-test')) "B5: a session silent 8h mid-turn must raise busy-stale (got $(@($b5.conditions) -join ','))"
+  Assert-True ((@($b5.conditions) -contains 'busy-stale:ar-test') -and (@($b5.conditions) -contains 'busy-stale:pl-test')) "B5: a session silent 8h mid-turn must raise busy-stale (got $(@($b5.conditions) -join ','))"
   $c5 = Run-Check
   Assert-True (@($c5.respawned | Where-Object { $_.name -eq 'pl-test' }).Count -eq 0) 'B5: sentinel-check must not respawn a lead with a subagent in flight'
 
   # Case B6 (control, unreadable job state): nothing wakes, but once the heartbeat
   # is stale past the respawn threshold a named condition says so.
   Reset-Wake
-  Write-Utf8 "$testRoot\profile\.claude\jobs\job-pe\state.json" '{ not json'
+  Write-Utf8 "$testRoot\profile\.claude\jobs\job-ar\state.json" '{ not json'
   New-Job 'job-p' 'working' 1 1 @('local_bash')
   $b6 = Run-Watchdog
   $t6 = Get-TenantEntry $b6.triageWakes
   Assert-True ($t6.decision -eq 'none' -and "$($t6.reason)" -match 'busy; job state') "B6: an unreadable job state must not wake (got $($t6.decision): $($t6.reason))"
-  Assert-True (@(Get-RotateCalls | Where-Object { $_ -like 'pe-test|*' }).Count -eq 0) 'B6: no rotate.ps1 call off an unreadable job state'
-  Assert-True (@($b6.conditions) -contains 'busy-stale:pe-test') "B6: a stale busy session whose job state is unreadable must raise busy-stale:pe-test (got $(@($b6.conditions) -join ','))"
+  Assert-True (@(Get-RotateCalls).Count -eq 0) 'B6: no rotate.ps1 call at all off an unreadable job state (the Arbiter twin included)'
+  Assert-True (@($b6.conditions) -contains 'busy-stale:ar-test') "B6: a stale busy session whose job state is unreadable must raise busy-stale:ar-test (got $(@($b6.conditions) -join ','))"
   Assert-True (@($b6.conditions) -notcontains 'busy-stale:pl-test') 'B6: a mid-turn session raises no busy-stale'
   # ... and not while the heartbeat is still fresh.
-  Set-Heartbeat 'pe-test' 30
+  Set-Heartbeat 'ar-test' 30
   $b6b = Run-Watchdog
-  Assert-True (@($b6b.conditions) -notcontains 'busy-stale:pe-test') "B6: busy-stale waits for the stale threshold (got $(@($b6b.conditions) -join ','))"
+  Assert-True (@($b6b.conditions) -notcontains 'busy-stale:ar-test') "B6: busy-stale waits for the stale threshold (got $(@($b6b.conditions) -join ','))"
 
-  # Case B7 (review of #149): between turns, but no heal path reaches it. The principal's
+  # Case B7 (review of #149): between turns, but no heal path reaches it. The Arbiter seat's
   # daemon row is `done` (sentinel-check only respawns `working`) and its frontier is
   # empty (no triage wake). A leaked loop there must not be silent either.
   Reset-Wake
   Write-Utf8 $env:FLEET_TRIAGE_ISSUES_FIXTURE '[]'
-  New-Job 'job-pe' 'done' 480 1 @('local_bash')
-  Set-Heartbeat 'pe-test' 480
-  Set-AgentsRows ('[' + $dispRow + ',' + (New-Row 'job-p' 'pl-test' 'busy' 13) + ',' + (New-Row 'job-pe' 'pe-test' 'busy' 14 'done') + ']')
+  New-Job 'job-ar' 'done' 480 1 @('local_bash')
+  Set-Heartbeat 'ar-test' 480
+  Set-AgentsRows ('[' + $dispRow + ',' + (New-Row 'job-p' 'pl-test' 'busy' 13) + ',' + (New-Row 'job-ar' 'ar-test' 'busy' 14 'done') + ']')
   $b7 = Run-Watchdog
-  Assert-True ((Get-TenantEntry $b7.triageWakes).decision -eq 'none') "B7: nothing to wake the principal for (got $((Get-TenantEntry $b7.triageWakes).decision))"
-  Assert-True (@($b7.conditions) -contains 'busy-stale:pe-test') "B7: a stale session between turns that nothing acted on must raise busy-stale (got $(@($b7.conditions) -join ','))"
+  Assert-True ((Get-TenantEntry $b7.triageWakes).decision -eq 'none') "B7: nothing to wake the Arbiter seat for (got $((Get-TenantEntry $b7.triageWakes).decision))"
+  Assert-True (@($b7.conditions) -contains 'busy-stale:ar-test') "B7: a stale session between turns that nothing acted on must raise busy-stale (got $(@($b7.conditions) -join ','))"
+  Assert-True (@(Get-RotateCalls).Count -eq 0) 'B7: no rotate.ps1 call for the seat or the lead (the Arbiter twin included)'
 
-  # Case B8 (fleet #341): the principal's row is blocked and reaped (no pid) on a needs-Cory job.
+  # Case B8 (fleet #341): the Arbiter seat's row is blocked and reaped (no pid) on a needs-Cory job.
   # Nothing runs to interrupt and sentinel-check never respawns blocked, so the triage wake is the only path.
   Reset-Wake
   Write-Utf8 $env:FLEET_TRIAGE_ISSUES_FIXTURE '[{"number":601,"title":"Unrouted","url":"https://github.com/owner/repo/issues/601","body":"Something is off.","createdAt":"2026-09-02T00:00:00.000Z","labels":[],"assignees":[],"comments":[]}]'
-  New-Job 'job-pe' 'blocked' 480 0 @()
-  Write-Utf8 "$testRoot\profile\.claude\jobs\job-pe\state.json" ('{"state":"blocked","needs":"Cory: approve the #2604 extension","detail":"fixture","tempo":"idle","inFlight":{"tasks":0,"queued":0,"kinds":[]},"updatedAt":"' + (Get-Iso 480) + '"}')
-  Set-AgentsRows ('[' + $dispRow + ',' + (New-Row 'job-p' 'pl-test' 'busy' 13) + ',{"id":"job-pe","name":"pe-test","state":"blocked","status":"","startedAt":' + (Get-EpochMs (Get-Date).AddHours(-10)) + '}]')
+  New-Job 'job-ar' 'blocked' 480 0 @()
+  Write-Utf8 "$testRoot\profile\.claude\jobs\job-ar\state.json" ('{"state":"blocked","needs":"Cory: approve the #2604 extension","detail":"fixture","tempo":"idle","inFlight":{"tasks":0,"queued":0,"kinds":[]},"updatedAt":"' + (Get-Iso 480) + '"}')
+  Set-AgentsRows ('[' + $dispRow + ',' + (New-Row 'job-p' 'pl-test' 'busy' 13) + ',{"id":"job-ar","name":"ar-test","state":"blocked","status":"","startedAt":' + (Get-EpochMs (Get-Date).AddHours(-10)) + '}]')
   $b8 = Run-Watchdog
   $t8 = Get-TenantEntry $b8.triageWakes
-  Assert-True ($t8.decision -eq 'woken') "B8: a reaped blocked principal with evidence must get the triage wake (got $($t8.decision): $($t8.reason))"
-  Assert-True (@(Get-RotateCalls | Where-Object { $_ -like 'pe-test|*' }).Count -eq 1) "B8: one rotate.ps1 -Wake for the reaped principal (got $(@(Get-RotateCalls) -join '; '))"
+  Assert-True ($t8.decision -eq 'woken') "B8: a reaped blocked Arbiter seat with evidence must get the triage wake (got $($t8.decision): $($t8.reason))"
+  Assert-True (@(Get-RotateCalls).Count -eq 1 -and @(Get-RotateCalls | Where-Object { $_ -like 'ar-test|*' }).Count -eq 1) "B8: one rotate.ps1 -Wake in total, for the reaped seat (got $(@(Get-RotateCalls) -join '; '))"
 
   if ($script:failures.Count -gt 0) { throw "$($script:failures.Count) busy-background assertion(s) failed" }
   Write-Output 'busy-background tests passed'

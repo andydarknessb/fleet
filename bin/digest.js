@@ -203,9 +203,9 @@ function render({ scope, tenantNames, rows, events, exclusionsByTenant, triageBy
     lines.push(`  reason was: ${entry.reason}`);
   }
 
-  // ADR 0011: the Principal's ledger, folded. The approved-unchanged ratio over the
+  // ADR 0011, 0017: the triage ledger, folded (the Arbiter's since fleet #471). The approved-unchanged ratio over the
   // window is the graduation metric; the all-time gate is printed beside it.
-  lines.push('', '## Triage (advisory Principal, ADR 0011)', '');
+  lines.push('', '## Triage (Arbiter, ADR 0017)', '');
   for (const tenant of tenantNames) {
     const fold = (triageByTenant || {})[tenant];
     if (!fold) { lines.push(`- ${tenant}: no triage ledger.`); continue; }
@@ -216,7 +216,7 @@ function render({ scope, tenantNames, rows, events, exclusionsByTenant, triageBy
     lines.push(`- ${tenant}: ${fold.pending.length} proposal(s) awaiting approval, ${fold.awaitingFinalize.length} approved awaiting finalizing, ${fold.proposalsTotal} proposed in all; last ${fold.windowDays} days: ${fold.window.decided} decided, ${fold.window.unchanged} approved unchanged (${ratio(fold.window.unchangedRatio)}), ${fold.window.withEdits} with edits, ${fold.window.rejected} rejected; graduation ${gate.met ? 'MET' : 'not met'} (${gate.decided}/${gate.minProposals} decided over ${gate.spanDays}/${gate.minDays} days at ${ratio(gate.unchangedRatio)} of ${ratio(gate.minUnchangedRatio)}); decision-needed wakes consumed through ${fold.consumedThrough || 'never'}${staleHeadline(fold.stalePremise)}${openNote}.`);
     for (const row of fold.pending) lines.push(`  - #${row.issue} proposed ${row.since}${row.commentUrl ? ` - ${row.commentUrl}` : ''}`);
     for (const row of fold.awaitingFinalize) lines.push(`  - #${row.issue} ${row.outcome} ${row.since}, not yet finalized`);
-    // fleet#49: Principal docs PRs have no lead and no Work record; Cory merges them from here.
+    // fleet#49: Arbiter docs PRs have no lead and no Work record; Cory merges them from here.
     for (const row of fold.docsPrs || []) lines.push(`  - #${row.issue} docs PR ${row.prUrl} opened ${row.since}; the merge is Cory's`);
   }
   // Spec fleet #92 (#143): the Premises backfill census, from the watchdog's triage
