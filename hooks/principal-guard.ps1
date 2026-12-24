@@ -546,7 +546,17 @@ if ($tool -in @('Bash', 'PowerShell')) {
           if ($inner -match $seatGhText -or $inner -match $seatPushText) { $reason = "a gh command or a git push inside $(...) or backticks in an unquoted heredoc is outside $seat's boundary: Bash runs it. Quote the delimiter (<<'EOF') for text, and run gh itself $cite" }
         }
       }
-      if ($around -notmatch '(?<![\w.-])(?:bash|sh|zsh|dash|node|nodejs|bun|deno|python[\d.]*|py|perl|ruby|php|make|awk|sed|powershell|pwsh|cmd)(?:\.exe)?(?![\w-])') { continue }
+      # Only the command that receives the heredoc counts: the last command before the << and, when the heredoc is piped on, the
+      # next stage (cat <<EOF | node -). Its first three words are looked at, so env X=1 node - is read and cat > sed.md is not.
+      $receiver = @($hm.Groups['pre'].Value -split '&&|\|\||;|\|')[-1]
+      $piped = if ($hm.Groups['post'].Value -match '^[^|;&]*\|\s*([^|;&]+)') { $Matches[1] } else { '' }
+      $fed = $false
+      foreach ($stage in @($receiver, $piped)) {
+        foreach ($word in @("$stage".Trim() -split '\s+' | Select-Object -First 3)) {
+          if ((($word -replace '^.*[\\/]', '') -replace '\.exe$', '') -match '^(bash|sh|zsh|dash|node|nodejs|bun|deno|python[\d.]*|py|perl|ruby|php|make|awk|sed|powershell|pwsh|cmd)$') { $fed = $true }
+        }
+      }
+      if (-not $fed) { continue }
       $body = $hm.Groups['body'].Value
       if ($body -match $seatGhText -or $body -match $seatPushText -or $body -match $seatSpawnText) {
         $reason = "a script fed to an interpreter on a heredoc that runs gh, a git push or another process is outside $seat's boundary: this guard reads gh only as the command itself, so run the command directly $cite"
@@ -631,6 +641,8 @@ if ($tool -in @('Bash', 'PowerShell')) {
         }
         # The door: node <FLEET_HOME>/bin/triage.js. Its --premise, --edits and --question quote tickets, so its arguments are text.
         $isDoor = ($nm -match '^(node|nodejs)$') -and (($j + 1) -lt $w.Count) -and ((Normalize-Path $w[$j + 1].Text "$($inp.cwd)") -eq (Normalize-Path "$home_/bin/triage.js" ''))
+        # Only when every argument is readable: in a double-quoted --premise Bash runs backticks and $(...), so such a call is read by the net.
+        if ($isDoor -and @($w[($j + 1)..($w.Count - 1)] | Where-Object { -not $_.Inspectable }).Count -gt 0) { $isDoor = $false }
         if ($isDoor) { break }
         if ($nm -match '^(node|nodejs|bun|deno|python[\d.]*|py)$') {
           for ($q = $j + 1; $q -lt $w.Count; $q++) {
@@ -687,19 +699,20 @@ if ($tool -in @('Bash', 'PowerShell')) {
       # ARGUMENT of some other command is refused, whether it is a word of its own (find -exec gh, stdbuf gh, a
       # wrapper this loop does not know) or sits inside a string (awk 'system("gh ...")', sed's e, a one-liner).
       # The allowlist above reads gh only as the command. gh's own arguments are not read here, so a comment body
-      # may quote a command. Over-refusal is accepted: echo "run gh issue view" is refused too.
+      # may quote a command; nor is the command word's own text (a PowerShell here-string piped to a file is a body).
+      # Over-refusal is accepted: echo "run gh issue view" is refused too.
       if ($seatRole -and -not $reason -and -not $isDoor) {
         $sawGit = $false
         for ($q = $k; $q -lt $w.Count; $q++) {
           $wt = $w[$q].Text
           $an = ($wt -replace '^.*[\\/]', '') -replace '\.exe$', ''
-          if (($q -ne $j -and $an -eq 'gh') -or $wt -match $seatGhText) { $reason = "a gh command passed as an argument of another command is outside $seat's boundary: this guard reads gh only as the command itself, so run gh directly (text for a comment goes in a file, written with the Write tool and passed with --body-file) $cite"; break }
+          if ($q -ne $j -and ($an -eq 'gh' -or $wt -match $seatGhText)) { $reason = "a gh command passed as an argument of another command is outside $seat's boundary: this guard reads gh only as the command itself, so run gh directly (text for a comment goes in a file, written with the Write tool and passed with --body-file) $cite"; break }
           # A shell named as an argument counts only with its command flag after it (find -exec bash -c ...): grep "powershell" file is a search.
           $shellRuns = $false
-          if ($q -ne $j -and $an -match '^(bash|sh|zsh|dash|ksh|cmd|pwsh|powershell)$') { for ($s = $q + 1; $s -lt $w.Count -and $s -le $q + 6; $s++) { if ($w[$s].Text -match '^(-[A-Za-z]*c[A-Za-z]*|/{1,2}[ck])$') { $shellRuns = $true } } }
+          if ($q -ne $j -and $an -match '^(bash|sh|zsh|dash|ksh|cmd|pwsh|powershell)$') { for ($s = $q + 1; $s -lt $w.Count -and $s -le $q + 6; $s++) { if ($w[$s].Text -cmatch '^(-[A-Za-z]*c[A-Za-z]*|-[Cc]ommand|-[Ee]ncodedCommand|/{1,2}[ckCK])$') { $shellRuns = $true } } }
           if ($shellRuns) { $reason = "a shell ($an) passed as an argument of another command is outside $seat's boundary: run the command itself $cite"; break }
           if ($q -ne $j -and $an -eq 'git') { $sawGit = $true }
-          if (($sawGit -and $an -eq 'push') -or $wt -match $seatPushText) { $reason = "git push passed as an argument of another command is outside $seat's boundary: run git push itself, to a docs/ branch $cite"; break }
+          if ($q -ne $j -and (($sawGit -and $an -eq 'push') -or $wt -match $seatPushText)) { $reason = "git push passed as an argument of another command is outside $seat's boundary: run git push itself, to a docs/ branch $cite"; break }
         }
       }
       continue
