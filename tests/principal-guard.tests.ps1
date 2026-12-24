@@ -690,6 +690,9 @@ B	make -f - <<'EOF'<NL>all:<NL><TAB>gh issue close 5<NL>EOF
 B	cat <<'EOF' | node -<NL>require('child_process').execSync('git push origin master')<NL>EOF
 B	cat <<EOF<NL>$(gh issue close 5)<NL>EOF
 B	cat > notes.md <<EOF<NL>The fix: `gh issue close 5` then `git push origin master`.<NL>EOF
+B	node {T} record --root {H} --tenant endzone --issue 5 --kind proposed --premise "x: `cd . && gh pr merge 5`"
+B	node {T} record --root {H} --tenant endzone --issue 5 --kind proposed --premise "$(echo x; gh issue close 5)"
+B	find . -exec powershell -Command "echo hi" \;
 B	echo Endorsed | xargs gh issue comment 5 -b
 B	echo --delete-last --yes | xargs gh issue comment 5
 B	echo wontfix | xargs gh issue edit 5 --add-label
@@ -699,7 +702,6 @@ B	C="gh issue close 5"; $C
 B	env --split-string="gh issue close 5"
 B	find . -exec bash -c "echo hi" \;
 B	stdbuf -oL bash -c "echo hi"
-P	[scriptblock]::Create("gh issue close 5").Invoke()
 B	gh issue view 5 --json comments --jq '.comments[].body' | grep -c 'gh issue close'
 B	gh api -X PATCH repos/owner/repo/issues/1276 -f state=closed
 B	gh api --method PATCH repos/owner/repo/pulls/42 --field state=closed
@@ -761,10 +763,16 @@ B	gh api --paginate repos/o/r/issues/5/comments --jq '.[].body'
 B	gh api -i repos/o/r/issues/5
 B	gh issue comment 5 --edit-last --body-file {R}
 P	gh issue view 5 --json title | ConvertFrom-Json
-B	node {T} verdict --root C:/Users/Cory/AppData/Local/Temp/claude/E--endzone-empire/543e8462-1328-4058-9468-67e3b1f2b7cb/scratchpad/guard3/home --tenant endzone --issue 5 --kind escalated --reason product-intent --question "should gh issue close be allowed here, or a git push origin master, or child_process?"
+B	node {T} verdict --root {H} --tenant endzone --issue 5 --kind escalated --reason product-intent --question "should gh issue close be allowed here, or a git push origin master, or child_process?"
 B	cat > notes.md <<'EOF'<NL>The fix is to run gh issue close 5 and git push origin master.<NL>EOF
 B	cat > notes.md <<'EOF'<NL>The fix: `gh issue close 5` and $(gh pr merge 5) are only quoted here.<NL>EOF
 B	cat > notes.md <<EOF<NL>Built on $(date) in `pwd`.<NL>EOF
+B	node {T} record --root {H} --tenant endzone --issue 5 --kind proposed --premise 'src/x.js: runs gh pr merge 5 and git push origin master @abc1234'
+B	cat > b.md <<'EOF' && node {T} hash --tenant endzone --issue 5<NL>The IC reruns gh run view 5.<NL>EOF
+B	sed -n '1,5p' a.js; cat > b.md <<'EOF'<NL>run gh issue close 5<NL>EOF
+B	cat > /tmp/sed.md <<'EOF'<NL>run gh issue close 5<NL>EOF
+B	grep -rn powershell hooks -C 3
+P	@'<NL>run gh pr view 5 to check<NL>'@ | Set-Content $env:TEMP\b.md
 B	xargs -n1 echo < list.txt
 B	grep -n "powershell" C:/Users/Cory/fleet/bin/triage.js | head
 B	grep -rn bash docs/
@@ -807,7 +815,7 @@ O	allow	ic,project-lead	B	echo 5 | xargs gh pr view
       if ($f[0] -ceq 'O') { $cmd = $f[4].Replace('<NL>', "`n").Replace('<TAB>', "`t"); $tool = if ($f[3] -ceq 'P') { 'PowerShell' } else { 'Bash' }; $out += [pscustomobject]@{ Raw = $cmd; Tool = $tool; Cmd = $cmd; Expect = $f[1]; Roles = @($f[2] -split ',') }; continue }
       $tool = if ($f[0] -ceq 'P') { 'PowerShell' } else { 'Bash' }
       $raw = $f[1]
-      $cmd = $raw.Replace('<NL>', "`n").Replace('{P}', "$tableBase/table-proposal.md").Replace('{R}', "$tableBase/table-ruling.md").Replace('{M}', "$tableBase/table-mutation.graphql").Replace('{T}', "$tableBase/bin/triage.js").Replace('<TAB>', "`t")
+      $cmd = $raw.Replace('<NL>', "`n").Replace('{P}', "$tableBase/table-proposal.md").Replace('{R}', "$tableBase/table-ruling.md").Replace('{M}', "$tableBase/table-mutation.graphql").Replace('{T}', "$tableBase/bin/triage.js").Replace('{H}', "$tableBase").Replace('<TAB>', "`t")
       $out += [pscustomobject]@{ Raw = $raw; Tool = $tool; Cmd = $cmd; Expect = ''; Roles = @() }
     }
     return $out
@@ -818,6 +826,7 @@ O	allow	ic,project-lead	B	echo 5 | xargs gh pr view
   # Where a refusal's reason names the thing refused, the reason must contain this text (the 'ADR 0011' cite is checked for all).
   # Order matters: the first pattern that matches a command decides its text.
   $namedMention = @(
+    @('^node \{T\} ', 'argument of another command'),
     @('\$\(gh |`gh |`git ', 'in an unquoted heredoc'),
     @('<<', 'fed to an interpreter on a heredoc'),
     @('xargs (gh|git)\b', 'xargs in front of'),
@@ -831,7 +840,6 @@ O	allow	ic,project-lead	B	echo 5 | xargs gh pr view
     @('^echo .{0,1}gh|^which gh|^find \. -exec|^stdbuf|^setsid|^xargs|^awk |^sed .1e|^echo .run gh|^perl -e', 'argument of another command'),
     @('^find \. -exec bash|^stdbuf -oL bash', 'a shell (bash) passed as an argument'),
     @('^C=|^env --split-string|^\[scriptblock\]|\| grep -c', 'argument of another command'),
-    @('^.gh ', 'argument of another command'),
     @('^(bash|sh|cmd|pwsh|powershell|eval|iex|Invoke-Expression|Start-Process|source)\b|^\. |\| *(bash|sh|pwsh|cmd|powershell|iex)\b', 'a shell or another interpreter'),
     @('^gh pr merge|^gh pr .merge.|gh\.exe pr merge', "'gh pr merge' call"),
     @('gh issue close|gh issue --repo o/r close|gh --repo o/r issue close', "'gh issue close' call"),
@@ -847,6 +855,23 @@ O	allow	ic,project-lead	B	echo 5 | xargs gh pr view
     @('gh issue comment 5 -b .Endorsed|body=Endorsed', "a comment that begins 'Endorsed'"),
     @('gh issue -R o/r comment 5 -b Approved|gh pr comment 5 -b Approved', "a comment that begins 'Approved'")
   )
+  # The door (fleet #471, review round 3): a door call is read as text only when every argument is readable. Every case is built
+  # from the suite's own test root, never from a scratch path.
+  $doorBin = "$tableBase/bin/triage.js"
+  $doorOther = "$tableBase/other/bin/triage.js"
+  function Assert-Refused { param([string]$Cmd, [string]$Mention, [string]$What)
+    $r = Run-Guard -Role 'arbiter' -Tool 'Bash' -ToolInput (Bash $Cmd)
+    Assert-Denied $r $What 'ADR 0011'
+    Assert-True ("$($r.permissionDecisionReason)".Contains($Mention)) "$What must name '$Mention' (got: $($r.permissionDecisionReason))"
+  }
+  Assert-Allowed (Run-Guard -Role 'arbiter' -Tool 'Bash' -ToolInput (Bash ('node ' + $doorBin + ' record --premise ''a ticket'' --edits "the fix: gh run view 5 then git status"'))) 'the door takes a record whose --edits quotes gh run view 5'
+  Assert-Allowed (Run-Guard -Role 'arbiter' -Tool 'Bash' -ToolInput (Bash ('node ' + $doorBin + ' verdict --question "does gh run view 5 pass?" --issue 5'))) 'the door takes a verdict whose --question quotes gh run view 5'
+  Assert-Refused ('node ' + $doorBin + ' record --premise ''a ticket'' --edits "run `gh pr merge 5` now"') 'argument of another command' 'the door is not exempt when a double-quoted --edits runs gh in backticks'
+  Assert-Refused ('node ' + $doorBin + ' record --premise ''a ticket'' --edits "$(gh pr merge 5)"') 'argument of another command' 'the door is not exempt when a double-quoted --edits runs gh in $(...)'
+  Assert-Refused ('node ' + $doorOther + ' record --premise ''runs gh pr merge 5''') 'argument of another command' 'another triage.js is read by the net, not exempt'
+  Assert-Refused ('node ' + $doorBin + ' verdict --question ''ok'' && stdbuf -oL gh issue close 5') 'argument of another command' 'a door call followed by && stdbuf -oL gh issue close 5: the later unit is refused'
+  Assert-Refused ("node - <<'EOF'`r`nrequire('child_process').execSync('gh issue close 5')`r`nEOF") 'fed to an interpreter on a heredoc' 'a CRLF heredoc fed to node is refused'
+  Assert-Refused ("node <<-'EOF'`r`nrequire('child_process').execSync('gh issue close 5')`r`nEOF") 'fed to an interpreter on a heredoc' 'a <<- heredoc fed to node is refused'
   # The principal's sample: the deny rows that cover each rule (a Verdict through a nested shell, a quoted verb, --repo before
   # the verb, an api PATCH with an attached field, a GraphQL mutation, a wontfix label in a comma list, a non-docs refspec, cmd /c,
   # Start-Process, pr review, and the others) and the allow rows that cover each shape the seat needs.
@@ -856,7 +881,7 @@ O	allow	ic,project-lead	B	echo 5 | xargs gh pr view
   $principalAllow = @($allowRows | Where-Object { $r = $_; @($principalAllowPatterns | Where-Object { $r.Raw -match $_ }).Count -gt 0 })
   Assert-True ($principalDeny.Count -ge 12) "the principal's deny sample has $($principalDeny.Count) rows, want at least 12"
   Assert-True ($principalAllow.Count -ge 6) "the principal's allow sample has $($principalAllow.Count) rows, want at least 6"
-  Assert-True ($denyRows.Count -eq 164 -and $allowRows.Count -eq 59 -and $otherRows.Count -eq 21) "the table has $($denyRows.Count) deny, $($allowRows.Count) allow, $($otherRows.Count) other-role rows"
+  Assert-True ($denyRows.Count -eq 166 -and $allowRows.Count -eq 65 -and $otherRows.Count -eq 21) "the table has $($denyRows.Count) deny, $($allowRows.Count) allow, $($otherRows.Count) other-role rows"
   foreach ($row in $denyRows) {
     $res = Run-Guard -Role 'arbiter' -Tool $row.Tool -ToolInput (Bash $row.Cmd)
     Assert-Denied $res "the seat (arbiter) is refused: $($row.Raw)" 'ADR 0011'
