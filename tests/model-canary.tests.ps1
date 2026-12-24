@@ -39,7 +39,7 @@ if ($i -ge 0) {
 if (Test-Path "$d\fail.txt") {
   foreach ($rule in @(Get-Content "$d\fail.txt" | Where-Object { $_.Trim() })) {
     $w = @($rule.Trim() -split ' ', 3)
-    if ("$($args[0]) $($args[1])" -eq "$($w[0]) $($w[1])" -and ($w.Count -lt 3 -or $line.Contains($w[2]))) { if (Test-Path "$d\fail-message.txt") { Write-Error (Get-Content "$d\fail-message.txt" -Raw) } else { [Console]::Error.WriteLine("fake gh: $($w[0]) $($w[1]) failed") }; exit 1 }
+    if ("$($args[0]) $($args[1])" -eq "$($w[0]) $($w[1])" -and ($w.Count -lt 3 -or $line.Contains($w[2]))) { if (Test-Path "$d\fail-message.txt") { [Console]::Error.Write((Get-Content "$d\fail-message.txt" -Raw)) } else { [Console]::Error.WriteLine("fake gh: $($w[0]) $($w[1]) failed") }; exit 1 }
   }
 }
 if ($args[0] -eq 'pr' -and $args[1] -eq 'list') {
@@ -50,6 +50,8 @@ if ($args[0] -eq 'pr' -and $args[1] -eq 'list') {
   if ($state -eq 'all') {
     $n = 0; if (Test-Path "$d\pr-all-count.txt") { $n = [int](Get-Content "$d\pr-all-count.txt" -Raw) }
     $n++; Set-Content -LiteralPath "$d\pr-all-count.txt" -Value $n
+    # fail-all-call.txt names the Nth --state all list to fail (the re-check before a stale delete is the second, review round 3 item 2)
+    if ((Test-Path "$d\fail-all-call.txt") -and ((Get-Content "$d\fail-all-call.txt" -Raw).Trim() -eq "$n")) { [Console]::Error.Write("fake gh: pr list (all #$n) failed"); exit 1 }
     $file = if ($n -gt 1 -and (Test-Path "$d\prs-later.json")) { "$d\prs-later.json" } else { "$d\prs.json" }
   }
   # pr-raw-<state>.txt answers that list verbatim (empty or not JSON: the canary must fail safe, review round 2 item 2)
@@ -132,6 +134,8 @@ function New-Fixture { param([string]$Name, [string]$Page = 'claude-opus-5-7 cla
   G $fleet add -A; G $fleet commit --quiet -m seed --no-gpg-sign
   G $fleet remote add origin $origin; G $fleet push --quiet origin master
   Write-Utf8 "$fake\gh.ps1" $ghPs1
+  # the canary calls gh.cmd: a native command, so its failed stderr reaches the canary the way real gh's does (PowerShell 5.1 records it)
+  Write-Utf8 "$fake\gh.cmd" "@echo off`r`n@powershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0gh.ps1`" %*`r`nexit /b %ERRORLEVEL%`r`n"
   Write-Utf8 "$fake\claude.js" $claudeJs
   Write-Utf8 "$fake\claude.cmd" "@node `"$fake\claude.js`" %*`r`n"
   Write-Utf8 "$fake\page.md" $Page
@@ -159,7 +163,7 @@ function Set-Answer { param($F, [string]$Model, [string]$Effort, [switch]$Fail, 
 # Runs the canary against a fixture, from the temp folder, with the fixture's page.md unless the extra arguments name a URL or a status.
 function Run { param($F, [switch]$DryRun, [string[]]$Extra = @(), [int]$Timeout = 60)
   $env:FAKE_DIR = $F.fake; $env:FAKE_FLEET = $F.fleet
-  $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-FleetHome', $F.fleet, '-GhExe', "$($F.fake)\gh.ps1", '-ClaudeExe', "$($F.fake)\claude.cmd", '-ProbeTimeoutSec', "$Timeout")
+  $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-FleetHome', $F.fleet, '-GhExe', "$($F.fake)\gh.cmd", '-ClaudeExe', "$($F.fake)\claude.cmd", '-ProbeTimeoutSec', "$Timeout")
   if (-not ($Extra -contains '-PageUrl' -or $Extra -contains '-PageStatus')) { $a += @('-PageFile', "$($F.fake)\page.md") }
   if ($DryRun) { $a += '-DryRun' }
   $a += $Extra
@@ -350,14 +354,18 @@ try {
   $ib = Body-Of $f 'issue'
   Assert-True ($r.outcome -eq 'issue-filed' -and $ib.Length -lt 3000 -and $ib -notmatch 'R{201}') "result-flood: the result text is capped at 200 characters, body $($ib.Length) characters"
 
-  # PowerShell's error decoration from a failed gh call never reaches the family detail or the JSON line (addendum E)
+  # PowerShell's error decoration from a failed native command never reaches the family detail or the JSON line (addendum E). The
+  # fake gh writes only its reason to stderr; the record around it (At, the code line, the underline, CategoryInfo, FullyQualifiedErrorId)
+  # is what PowerShell 5.1 adds when the canary captures the native failure, so the test sees a real record (review round 3 item 1)
   $f = New-Fixture 'pwsh-noise' -Page 'claude-opus-5-7 claude-sonnet-5-6'
   Write-Utf8 "$($f.fake)\fail.txt" 'pr list claude-opus-5-7'
-  Write-Utf8 "$($f.fake)\fail-message.txt" "fake gh could not list`nAt C:\Users\Cory\model-canary.ps1:58 char:22`n+ ... gh pr list`n    + CategoryInfo          : NotSpecified: (:) [Write-Error], WriteErrorException`n    + FullyQualifiedErrorId : Microsoft.PowerShell.Commands.WriteErrorException"
+  Write-Utf8 "$($f.fake)\fail-message.txt" "fake gh could not list"
   $r = Run $f
   $fd = (Family $r 'opus')[0].detail
   Assert-True ($r.outcome -eq 'gh-failed' -and $r.exit -eq 2 -and $fd -match 'could not list') "pwsh-noise: the real reason is kept, got $($r.outcome) '$fd'"
-  Assert-True (-not ("$fd $($r.detail)" -match 'char:22|CategoryInfo|FullyQualifiedErrorId|At C:|^\+')) "pwsh-noise: no PowerShell decoration in the family or the top-level detail: '$fd' | '$($r.detail)'"
+  # the record's own lines, as PowerShell 5.1 writes them for a native failure: none may reach the family or the top-level detail
+  Assert-True (-not ($fd -match '(?m)^\s*\+|^At |char:\d|CategoryInfo|FullyQualifiedErrorId|~{3}')) "pwsh-noise: no PowerShell record line in the family detail: '$fd'"
+  Assert-True (-not ($r.detail -match 'char:\d|CategoryInfo|FullyQualifiedErrorId|At C:|~{3}|\+ \$')) "pwsh-noise: no PowerShell record line in the top-level detail: '$($r.detail)'"
 
   # timeout (review item 9d, item 11): the fake claude hangs past -ProbeTimeoutSec 2 after printing a failing answer: the
   # killed probe reports only the timeout, the process is gone, and the run ends within a bound
@@ -472,6 +480,15 @@ try {
   $r = Run $f
   Assert-True ($r.outcome -eq 'gh-failed' -and $r.exit -eq 2 -and (Family $r 'opus')[0].detail -match 'printed no JSON array') "issue-list-empty: the issue list is gh-failed, got $($r.outcome) exit $($r.exit) '$((Family $r 'opus')[0].detail)'"
   No-Claude $f 'issue-list-empty'
+
+  # review round 3 item 2: a failed re-check before a stale branch is deleted is gh-failed, and the stale branch stays on the origin
+  $f = New-Fixture 'recheck-fails' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  Seed-Stale $f
+  Write-Utf8 "$($f.fake)\fail-all-call.txt" '2'
+  Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
+  $r = Run $f
+  Assert-True ($r.outcome -eq 'gh-failed' -and $r.exit -eq 2 -and (Family $r 'opus')[0].detail -match 'before deleting the stale') "recheck-fails: a failed re-check is gh-failed, got $($r.outcome) exit $($r.exit) '$((Family $r 'opus')[0].detail)'"
+  Assert-True ((Branches $f) -match 'fleet/model-claude-opus-5-7') 'recheck-fails: the stale branch is still on the origin'
 
   # dry runs: probes run, nothing is pushed or written to gh
   $f = New-Fixture 'dry-pass' -Page 'claude-opus-5-7 claude-sonnet-5-6'
@@ -668,6 +685,34 @@ exit 0
   $ib = Body-Of $f 'issue'
   Assert-True ($r.outcome -eq 'issue-filed' -and $ib.Contains('no JSON line on stdout. Result: Not logged in')) "plain-text-probe: the failed-probe line carries the printed text, got $($r.outcome) '$($ib.Substring(0, [Math]::Min(500, $ib.Length)))'"
 
+  # review round 3 addendum 5: an unreachable remote ends a real run at once (worktree-failed, no probe); a dry run goes on as before
+  $f = New-Fixture 'fetch-fails-real' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  G $f.fleet remote set-url origin (Join-Path $f.root 'missing.git')
+  Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
+  $r = Run $f
+  Assert-True ($r.outcome -eq 'worktree-failed' -and $r.exit -eq 2 -and (Family $r 'opus')[0].detail -match 'git fetch origin master failed') "fetch-fails-real: got $($r.outcome) exit $($r.exit) '$((Family $r 'opus')[0].detail)'"
+  No-Claude $f 'fetch-fails-real'
+  $f = New-Fixture 'fetch-fails-dry' -Page 'claude-opus-5-7 claude-sonnet-5-6'
+  G $f.fleet remote set-url origin (Join-Path $f.root 'missing.git')
+  Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
+  $r = Run $f -DryRun
+  Assert-True ($r.outcome -eq 'dry-run:would-open-pr' -and $r.exit -eq 0 -and @(Claude-Calls $f).Count -eq 1) "fetch-fails-dry: a dry run goes on to the probe, got $($r.outcome) exit $($r.exit)"
+
+  # a fetch that works with no config/models.json on master goes on, probe included, in both modes (review round 3 addendum 5)
+  foreach ($mode in @('no-index-dry', 'no-index-real')) {
+    $f = New-Fixture $mode -Page 'claude-opus-5-7 claude-sonnet-5-6'
+    $cloneDir = Join-Path $f.root 'master-clone'
+    G $f.root clone --quiet --branch master $f.origin $cloneDir
+    G $cloneDir config user.email 'f@example.invalid'; G $cloneDir config user.name f
+    G $cloneDir rm --quiet config/models.json
+    G $cloneDir commit --quiet -m 'drop the index' --no-gpg-sign
+    G $cloneDir push --quiet origin master
+    Set-Answer $f -Model claude-opus-5-7 -Effort xhigh
+    if ($mode -eq 'no-index-dry') { $r = Run $f -DryRun; Assert-True ($r.outcome -eq 'dry-run:would-open-pr') "$($mode): a dry run goes on to the probe, got $($r.outcome)" }
+    else { $r = Run $f; Assert-True ($r.outcome -ne 'worktree-failed') "$($mode): a real run goes on past the read, got $($r.outcome)" }
+    Assert-True (@(Claude-Calls $f).Count -eq 1) "$($mode): the probe ran"
+  }
+
   # the wrapper: a failing model canary pages with kind model-canary, the model title and its own log; a clean run does not
   $w = Join-Path $testRoot 'wrapper'
   [IO.Directory]::CreateDirectory("$w\bin") | Out-Null
@@ -719,6 +764,12 @@ exit 0
   & powershell -NoProfile -ExecutionPolicy Bypass -File "$w\bin\run-cli-canary.ps1" -NoToast -Canary "$w\bin\fake-canary.ps1" | Out-Null
   $noResultBody = ((Get-Content "$w\state\pages\pages.jsonl" -Raw) | ConvertFrom-Json).body
   Assert-True ($noResultBody.Length -le 1024 -and $noResultBody.EndsWith('Log: state/cli-canary/cli-canary.log')) "wrapper no result line: the text is cut and the closing line survives, got $($noResultBody.Length) characters"
+  # review round 3 addendum 4: with no result line the page keeps the END of the printed text, where a crash says why
+  Write-Utf8 "$w\bin\fake-canary.ps1" 'Write-Output (("filler " * 500) + "canary broke before its result line"); exit 2'
+  Remove-Item "$w\state\pages\pages.jsonl"
+  & powershell -NoProfile -ExecutionPolicy Bypass -File "$w\bin\run-cli-canary.ps1" -NoToast -Canary "$w\bin\fake-canary.ps1" | Out-Null
+  $tailBody = ((Get-Content "$w\state\pages\pages.jsonl" -Raw) | ConvertFrom-Json).body
+  Assert-True ($tailBody.Contains('canary broke before its result line') -and $tailBody.EndsWith('Log: state/cli-canary/cli-canary.log') -and $tailBody.Length -le 1024) "wrapper tail: the end of the printed text is on the page with the closing line, got $($tailBody.Length) characters '$($tailBody.Substring([Math]::Max(0, $tailBody.Length - 200)))'"
 } finally {
   Remove-Item Env:\FAKE_DIR -ErrorAction SilentlyContinue
   Remove-Item Env:\FAKE_FLEET -ErrorAction SilentlyContinue

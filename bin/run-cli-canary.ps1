@@ -25,16 +25,20 @@ $level = if ($exitCode -eq 0) { 'INFO' } else { 'ERROR' }
 [IO.File]::AppendAllText($logPath, "$(Now-Iso) $level exit=$exitCode`r`n$output`r`n", $Utf8)
 if ($exitCode -ne 0) {
   $last = $null
-  # a blank line after the result line parses to nothing: keep the last result line, do not overwrite it with $null
-  foreach ($line in @($output -split "`n")) { $parsed = $null; try { $parsed = $line | ConvertFrom-Json } catch {}; # PowerShell 5.1 reads a bare number as a [pscustomobject] too: only a value with an outcome property is the result (review round 2 item 6)
-if ($parsed -is [pscustomobject] -and $parsed.PSObject.Properties['outcome']) { $last = $parsed } }
+  # the result line is the last line that parses to an object with an outcome. A blank line after it parses to nothing, and PowerShell 5.1
+  # reads a bare number as a [pscustomobject] too (review round 2 item 6), so the outcome property is what decides it
+  foreach ($line in @($output -split "`n")) {
+    $parsed = $null
+    try { $parsed = $line | ConvertFrom-Json } catch {}
+    if ($parsed -is [pscustomobject] -and $parsed.PSObject.Properties['outcome']) { $last = $parsed }
+  }
   # the page is 1,024 characters at most: a long detail is cut, so the closing line and the log path always fit (review addendum A)
   if ($last) { $detail = "$($last.detail)"; if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) + '...' }; $why = "$($last.outcome): $detail" }
   else {
-    # no result line: the output without PowerShell's own error decoration (the "At ... char:" line, the "+" lines, CategoryInfo, FullyQualifiedErrorId)
-    $raw = (@($output -split "`n") | Where-Object { $_ -notmatch '^At [A-Za-z]:\\|^.*\.ps1:\d+ char:\d+\s*$|^\s*\+ (CategoryInfo|FullyQualifiedErrorId|~|\.\.\.)|^[A-Za-z]:\\.*\.ps1 : *$' }) -join ' '
-    # cut like a detail, so the closing line and the log path still fit the page (review round 2 item 6)
-    $raw = $raw.Trim(); if ($raw.Length -gt 300) { $raw = $raw.Substring(0, 300) + '...' }
+    # no result line: the printed text without PowerShell's error records, blank lines dropped, and its END kept, because a crash says why last
+    # (review addendum 4)
+    $raw = ((Remove-PsRecords $output) -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ }) -join ' '
+    if ($raw.Length -gt 300) { $raw = '...' + $raw.Substring($raw.Length - 300) }
     $why = "exit $exitCode, no result line: $raw"
   }
   Send-FleetPage -Kind $Name -Title $Title -Body "The daily $Name could not finish ($why). $Stays Log: state/$Name/$Name.log" -Priority high -NoToast:$NoToast | Out-Null

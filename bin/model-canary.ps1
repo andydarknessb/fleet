@@ -46,9 +46,9 @@ $result = [ordered]@{ outcome = $null; dryRun = [bool]$DryRun; page = $null; fam
 $ghRepo = if ($Repo) { @('--repo', $Repo) } else { @() }
 $failOutcomes = @('claude-missing', 'gh-failed', 'worktree-failed', 'edit-failed', 'push-failed', 'pr-failed', 'issue-failed', 'family-failed')
 
-# Secrets out, and PowerShell's own error decoration (the "At ... char:" line, the "+" lines, CategoryInfo, FullyQualifiedErrorId)
-# out: neither belongs in a detail, an issue or a page (review addendum E). Every detail, probe text and public body passes here.
-function Remove-Secret { param([string]$Text) $t = (@("$Text" -split "`n") | Where-Object { $_ -notmatch '^At [A-Za-z]:\\|^.*\.ps1:\d+ char:\d+\s*$|^\s*\+ (CategoryInfo|FullyQualifiedErrorId|~|\.\.\.)|^[A-Za-z]:\\.*\.ps1 : *$' }) -join "`n"; ($t -replace 'sk-[A-Za-z0-9_\-]{8,}', '<REDACTED>' -replace '(?i)(bearer|token|key)(["'':= ]+)[A-Za-z0-9_\-\.]{16,}', '$1$2<REDACTED>') }
+# Secrets out, and PowerShell's own error records out: Remove-PsRecords (bin/_common.ps1) drops each record's At and "+" lines and keeps
+# the message around them (review round 3 item 1). Every detail, probe text and public body passes here.
+function Remove-Secret { param([string]$Text) $t = Remove-PsRecords $Text; ($t -replace 'sk-[A-Za-z0-9_\-]{8,}', '<REDACTED>' -replace '(?i)(bearer|token|key)(["'':= ]+)[A-Za-z0-9_\-\.]{16,}', '$1$2<REDACTED>') }
 function Finish { param([string]$Outcome, [string]$Detail = $null, [int]$Code = 0)
   Remove-Item -LiteralPath $scratchOut -Recurse -Force -ErrorAction SilentlyContinue
   $result.outcome = $Outcome
@@ -215,8 +215,6 @@ function Get-HeadPrs { param([string]$PrBranch, [string]$State = 'all')
 # master's id for the family, read from <Remote>/<Branch>:config/models.json after a fetch (review round 2 item 3). $null when the fetch, the
 # read or the parse fails: the worktree step reports that, as it did before this check existed.
 function Get-MasterHeld { param([string]$Family)
-  $null = Exe $GitExe @('fetch', '--quiet', $Remote, $Branch) $FleetHome
-  if ($script:exeExit -ne 0) { return $null }
   $shown = Exe $GitExe @('show', "$($Remote)/$($Branch):config/models.json") $FleetHome
   if ($script:exeExit -ne 0) { return $null }
   $held = ''
@@ -344,6 +342,10 @@ function Invoke-Family { param($Fam, $Roles)
   if ($pr.Count) { $Fam.outcome = 'duplicate'; $Fam.detail = "PR #$($pr[0].number) on $prBranch is $($pr[0].state)"; return }
   if ($dupIssue.Count) { $Fam.outcome = 'duplicate'; $Fam.detail = "open issue #$($dupIssue[0].number) names model-canary and $($Fam.to)"; return }
   # review round 2 item 3: master already holds the page's id, or a newer one, for this family: current, before any probe (a dry run too)
+  # the fetch comes first (review round 3 addendum 5): a real run whose fetch fails ends here, as the worktree step would, with no probe;
+  # a dry run goes on from the last fetched master. Then master holding the page's id, or a newer one, is current before any probe
+  $null = Exe $GitExe @('fetch', '--quiet', $Remote, $Branch) $FleetHome
+  if ($script:exeExit -ne 0 -and -not $DryRun) { $Fam.outcome = 'worktree-failed'; $Fam.detail = "git fetch $Remote $Branch failed: $script:exeErr"; return }
   $masterHeld = Get-MasterHeld $Fam.family
   if ($masterHeld -and (Compare-ModelIds $masterHeld $Fam.to) -ge 0) { $Fam.outcome = 'current'; $Fam.detail = "master already holds $masterHeld"; return }
   if (-not $ClaudeExe) { try { $script:ClaudeExe = Resolve-ClaudeCli } catch { $Fam.outcome = 'claude-missing'; $Fam.detail = "$($_.Exception.Message)"; return } }
