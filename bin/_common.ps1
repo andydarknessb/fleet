@@ -31,6 +31,22 @@ function Write-Json {
     throw
   }
 }
+# PowerShell 5.1 writes a failed native command's stderr as an error record: a header line (the message), an "At <file>:<n> char:<n>"
+# line (wrapped onto two lines when the path is long), the code line "+ <code>", an underline "+ ~~~", "+ CategoryInfo" and
+# "+ FullyQualifiedErrorId". This drops that record line by line (review round 3 item 1): an At line, or the head or tail of a wrapped
+# one, opens the record; the "+" lines after it are dropped; the first other line closes the record and is kept. A "+" line outside a
+# record is kept, so a message such as "+ 2 more" survives. The header line is the message and is kept.
+function Remove-PsRecords { param([string]$Text)
+  $kept = New-Object System.Collections.ArrayList
+  $inRecord = $false
+  foreach ($line in @("$Text" -split "`n")) {
+    if ($line -match '^At .* char:\d+\s*$|^At [A-Za-z]:\\|^.*\.ps1:\d+ char:\d+\s*$') { $inRecord = $true; continue }
+    if ($inRecord -and $line -match '^\s*\+') { continue }
+    $inRecord = $false
+    [void]$kept.Add($line)
+  }
+  return ($kept -join "`n")
+}
 function Get-StaticRoster { Read-Json "$FleetHome\roster.json" }
 function Test-SentinelOff { Test-Path "$FleetHome\state\flags\sentinel-off" }
 # WS5 cutover (fleet #82, spec #194): while this flag stands the dispatcher is retired;

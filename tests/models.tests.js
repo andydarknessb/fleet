@@ -35,6 +35,12 @@ test('M1 parseModelId: family, major and minor of an exact id; null for anything
   }
 });
 
+// Round 1 (review item 10): a number with a leading zero is not an id; 0 on its own is (sonnet-4-0 is a real id).
+test('M1b parseModelId: a leading zero is not an id, a zero on its own is', () => {
+  assert.deepEqual(models.parseModelId('claude-sonnet-4-0'), { family: 'sonnet', major: 4, minor: 0 });
+  for (const id of ['claude-opus-05-7', 'claude-sonnet-5-06', 'claude-opus-5-007']) assert.equal(models.parseModelId(id), null, id);
+});
+
 test('M2 compareModelIds: newer by major then minor, numerically', () => {
   assert.ok(models.compareModelIds('claude-opus-5-10', 'claude-opus-5-9') > 0, '5.10 is newer than 5.9');
   assert.ok(models.compareModelIds('claude-opus-6', 'claude-opus-5-12') > 0, '6 is newer than 5.12');
@@ -198,4 +204,66 @@ test('M7 the entries check fails on adjacent entries and passes with a blank lin
   assert.equal(entriesApart(adjacent), false, 'adjacent entries are refused');
   assert.equal(entriesApart(apart), true, 'a blank line between the entries is accepted');
   assert.equal(entriesApart('{ "opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6" }'), false, 'both entries on one line are refused');
+});
+
+// The newest id per family on the models page (ruling 15): the page text is the only input.
+test('N1 newestOnPage: the newest exact opus and sonnet id on a page, and the ones it ignores', () => {
+  const page = ['| claude-opus-5-6 | Opus |', '`claude-opus-5-5`', '[claude-opus-4-20250514](https://example.invalid/a)', 'claude-sonnet-5-6, claude-haiku-5-5 and claude-fable-5-2.'].join('\n');
+  assert.deepEqual(models.newestOnPage(page), { opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6' });
+  assert.equal(models.newestOnPage('claude-opus-5-9 claude-opus-5-10').opus, 'claude-opus-5-10', '5.10 beats 5.9');
+  assert.equal(models.newestOnPage('claude-opus-5-12 claude-opus-6').opus, 'claude-opus-6', '6 beats 5.12');
+  for (const text of ['`claude-opus-5-7`', '[claude-opus-5-7](https://example.invalid/x)', 'claude-opus-5-7[1m]', 'claude-opus-5-7, next', 'claude-opus-5-7.']) {
+    assert.equal(models.newestOnPage(text).opus, 'claude-opus-5-7', `found in: ${text}`);
+  }
+  assert.deepEqual(models.newestOnPage('claude-opus-5-6'), { opus: 'claude-opus-5-6', sonnet: null }, 'no sonnet id gives null');
+  assert.deepEqual(models.newestOnPage('claude-opus-5-6-preview claude-opus-5-6-20270101'), { opus: null, sonnet: null }, 'suffixed ids are ignored');
+  assert.deepEqual(models.newestOnPage(''), { opus: null, sonnet: null });
+});
+
+// Round 1 (review item 10): a candidate is a whole id. No letter, digit, underscore or @ next to it, no decimal after it,
+// and no leading zero in a number. A sentence-ending full stop and a backtick still count.
+test('N1 newestOnPage: a candidate is a whole id, not a fragment of a longer token', () => {
+  for (const text of ['claude-opus-5-7_preview', 'claude-opus-5-7Preview', 'claude-opus-5-7@20270101', 'claude-opus-5-7.5', 'claude-opus-05-7']) {
+    assert.equal(models.newestOnPage(text).opus, null, `not an id: ${text}`);
+  }
+  assert.equal(models.newestOnPage('The newest is claude-opus-5-7.').opus, 'claude-opus-5-7', 'a sentence-ending full stop counts');
+  assert.equal(models.newestOnPage('use `claude-opus-5-7` here').opus, 'claude-opus-5-7', 'an id in backticks counts');
+});
+
+// The newest CLI: { ok, current, newest, newer } on stdout; exit 2 when the index or the page cannot be read.
+test('N2 newest CLI: newer lists a family only when the page id is newer than the index', () => {
+  const run = (root, page) => {
+    const r = spawnSync(process.execPath, [CLI, 'newest', '--page', page, '--root', root], { encoding: 'utf8' });
+    return { status: r.status, report: JSON.parse(r.stdout) };
+  };
+  const pageFile = (text) => {
+    const file = path.join(makeTempDir('fleet-models-page-'), 'page.md');
+    fs.writeFileSync(file, text);
+    return file;
+  };
+  const root = fixtureRoot({ opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6' });
+
+  const same = run(root, pageFile('claude-opus-5-6 claude-sonnet-5-6 claude-haiku-6-1'));
+  assert.equal(same.status, 0);
+  assert.deepEqual(same.report, {
+    ok: true,
+    current: { opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6' },
+    newest: { opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6' },
+    newer: [],
+  });
+
+  const opusOnly = run(root, pageFile('claude-opus-5-7 claude-sonnet-5-6'));
+  assert.deepEqual(opusOnly.report.newer, [{ family: 'opus', from: 'claude-opus-5-6', to: 'claude-opus-5-7' }]);
+
+  const olderSonnet = run(root, pageFile('claude-opus-5-7 claude-sonnet-5-5 claude-sonnet-4-20250514'));
+  assert.deepEqual(olderSonnet.report.newer.map((row) => row.family), ['opus'], 'an older sonnet is never listed');
+  assert.equal(olderSonnet.report.newest.sonnet, 'claude-sonnet-5-5', 'the page still reports what it lists');
+
+  const both = run(root, pageFile('claude-opus-5-7 claude-sonnet-5-7'));
+  assert.deepEqual(both.report.newer.map((row) => row.family), ['opus', 'sonnet'], 'index order');
+
+  const missing = run(root, path.join(makeTempDir('fleet-models-none-'), 'absent.md'));
+  assert.equal(missing.status, 2);
+  assert.equal(missing.report.ok, false);
+  assert.match(missing.report.error, /cannot read .*absent\.md/);
 });

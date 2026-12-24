@@ -9,7 +9,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const FAMILIES = ['opus', 'sonnet'];
-const ID = /^claude-(opus|sonnet)-(\d{1,2})(?:-(\d{1,2}))?$/;
+// A number is 0 or starts 1-9 (no leading zero), at most two digits.
+const ID = /^claude-(opus|sonnet)-(0|[1-9]\d?)(?:-(0|[1-9]\d?))?$/;
+// A candidate on a page: an id whole, with no letter, digit, _, - or @ next to it and no decimal (5-7.5) after it.
+// A sentence-ending full stop and a backtick still count.
+const CANDIDATE = /(?<![A-Za-z0-9_-])claude-(?:opus|sonnet)-(?:0|[1-9]\d?)(?:-(?:0|[1-9]\d?))?(?![A-Za-z0-9_@-]|\.\d)/g;
 const FENCE = /^---\r?$/;
 const MODEL_LINE = /^(model:[ \t]*)(\S+)([ \t]*\r?)$/;
 
@@ -83,14 +87,40 @@ function syncRoleFiles(root, { check = false } = {}) {
   return changed;
 }
 
+// The newest exact id per family on a models page (ruling 15): a candidate is a maximal run of lowercase letters, digits and
+// hyphens that starts with claude-, and parseModelId decides which candidates are ids. A family the page does not list is null.
+function newestOnPage(text) {
+  const newest = { opus: null, sonnet: null };
+  // shortcut: only the newest id per family is tried, so a newest id that fails its probe hides a lower new release; upgrade to walking the newer ids in order if a release ever lands that this account cannot use.
+  for (const id of String(text).match(CANDIDATE) || []) {
+    const parsed = parseModelId(id);
+    if (parsed && (!newest[parsed.family] || compareModelIds(id, newest[parsed.family]) > 0)) newest[parsed.family] = id;
+  }
+  return newest;
+}
+
+// The page's newest ids against the index. newer lists a family only when the page's id compares greater than the index's.
+function newestReport(root, page) {
+  if (!page) throw new Error('newest needs --page <file>');
+  const index = readIndex(root);
+  let text;
+  try { text = fs.readFileSync(page, 'utf8'); } catch (error) { throw new Error(`cannot read ${page}: ${error.code || error.message}`); }
+  const newest = newestOnPage(text);
+  const newer = FAMILIES.filter((family) => newest[family] && compareModelIds(newest[family], index[family]) > 0)
+    .map((family) => ({ family, from: index[family], to: newest[family] }));
+  return { ok: true, current: index, newest, newer };
+}
+
 // node bin/models.js sync [--root <dir>] [--check]: { report, exitCode }. --check exits 1 when a role file is off the index.
-const FLAGS = { sync: ['root', 'check'] };
+// node bin/models.js newest --page <file> [--root <dir>]: newestReport; exit 2 when the index or the page cannot be read.
+const FLAGS = { sync: ['root', 'check'], newest: ['page', 'root'] };
 
 function cli(argv) {
   const [command, ...rest] = argv;
-  if (!Object.prototype.hasOwnProperty.call(FLAGS, command)) throw new Error(`unknown command '${command}'; commands: sync`);
+  if (!Object.prototype.hasOwnProperty.call(FLAGS, command)) throw new Error(`unknown command '${command}'; commands: ${Object.keys(FLAGS).join(', ')}`);
   const args = require('./work-state').parseArgs(rest, FLAGS[command]);
   const root = args.root ? path.resolve(args.root) : path.join(__dirname, '..');
+  if (command === 'newest') return { report: newestReport(root, args.page), exitCode: 0 };
   const check = args.check !== undefined;
   const changed = syncRoleFiles(root, { check });
   return { report: { ok: true, changed }, exitCode: check && changed.length > 0 ? 1 : 0 };
@@ -107,4 +137,4 @@ if (require.main === module) {
   process.exitCode = outcome.exitCode;
 }
 
-module.exports = { parseModelId, compareModelIds, readIndex, syncRoleFiles, cli };
+module.exports = { parseModelId, compareModelIds, readIndex, syncRoleFiles, newestOnPage, cli };
