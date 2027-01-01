@@ -139,3 +139,17 @@ with the same admin bypass for Cory's direct pushes; and
 `integration-required-checks` (ruleset 21529626) gained deletion and
 force-push blocks. Cory's first release merge under the ruleset is recorded
 on fleet #199, with whether `gh pr merge` needed `--admin`.
+
+## Amendment 2026-12-29 - only `Hold` pauses an untriaged ticket
+
+The owner-comment rule under Consequences is withdrawn. It kept an untriaged
+ticket off the frontier whenever the owner had the newest comment, as a
+conversation. Cory's own sessions post under his login too, so an ordinary note
+looked like one: Endzone-Empire #3712 waited four hours on 2026-12-29 behind a
+QA note, until a `Re-propose` returned it.
+
+Only a comment of the owner's that begins `Hold` now pauses an untriaged
+ticket, and only his later comment that begins `Re-propose` lifts it. Whatever
+else is said after the `Hold`, by him or by the fleet, changes nothing, and a
+fleet comment that begins `Hold` does nothing. Approval and the
+foreign-assignee rule still rest on authorship.

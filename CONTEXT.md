@@ -451,6 +451,14 @@ of its IC, with a reason of the form `launch-failed: <n> consecutive failed laun
 _Avoid_: blocked (a GitHub issue dependency), escalation (the page, not the
 state), parked
 
+**Hold comment**:
+The Tenant owner's comment, beginning `Hold`, that pauses an untriaged ticket:
+it stays off the triage frontier until a later comment of the owner's begins
+`Re-propose`. The same word from the fleet's own identity does nothing. It is
+not a Hold, which parks a reviewed pull request: no pull request exists yet,
+nothing is recorded in the skip file, and nobody is paged.
+_Avoid_: hold on its own (a reviewed PR parked for Cory's merge), Veto
+
 **Reconcile PR**:
 A pull request that merges a tenant's main branch into the integration branch
 the fleet works on, so integration carries everything main has. The fleet
