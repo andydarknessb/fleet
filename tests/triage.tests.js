@@ -679,13 +679,13 @@ test('#451: a superseded proposal with no successor is served as a reproposal, m
     assert.match(served.eligible[0].reason, /superseded at 2026-09-25T00:00:00.000Z with no newer proposal/);
     assert.equal(served.eligible[0].bodyHash, hash);
   }
-  // A superseded issue meets the skips a ticket meets: owner-assigned, a spec parent, held under a Frontier exclusion, or the owner's
-  // newest comment (not a Re-propose). None of them is served as a reproposal, marker or not.
+  // A superseded issue meets the skips a ticket meets: owner-assigned, a spec parent, held under a Frontier exclusion, or paused by
+  // the owner's Hold comment. None of them is served as a reproposal, marker or not.
   const guarded = [
     [{ assignees: [OWNER] }, {}, 'assigned to the owner'],
     [{ openSubIssues: 1 }, {}, 'spec parent'],
     [{}, { held: new Map([[7, 'frontier exclusion endzone:excl-7-1']]) }, 'held (frontier exclusion'],
-    [{ comments: [comment(OWNER, 'Thanks, looking into it.', '2026-09-25T00:30:00.000Z')] }, { fleetIdentity: FLEET }, 'owner has the newest comment'],
+    [{ comments: [comment(OWNER, 'Hold', '2026-09-25T00:30:00.000Z')] }, { fleetIdentity: FLEET }, 'on hold by the owner'],
   ];
   for (const [options, extra, reason] of guarded) {
     for (const labels of [[], ['triage-proposed']]) {
@@ -899,13 +899,36 @@ test('#148: the dated notice arms on the first stale-premise entry, pages once a
   assert.equal(sent.length, 1, 'a replay never pages twice');
 });
 
-// #154 (ADR 0015): with distinct logins the owner-comment rules rest on authorship.
-test('#154: a newest comment by the fleet does not skip the issue; one by the owner does', () => {
-  const byFleet = frontier([issue(1400, { labels: ['needs-triage'], comments: [comment(FLEET, 'Companion: #1401.', '2026-09-12T10:00:00.000Z')] })], { fleetIdentity: FLEET });
-  assert.equal(byFleet.eligible.length, 1, 'a fleet cross-link must not drop a freshly filed issue (fleet #55 root cause)');
-  const byOwner = frontier([issue(1402, { labels: ['needs-triage'], comments: [comment(FLEET, 'Companion: #1403.', '2026-09-12T09:00:00.000Z'), comment(OWNER, 'I will take this one.', '2026-09-12T10:00:00.000Z')] })], { fleetIdentity: FLEET });
-  assert.equal(byOwner.eligible.length, 0);
-  assert.match(byOwner.skipped[0].reason, /owner has the newest comment/);
+// ADR 0015 (Amendment 2026-12-29): only the owner's comment beginning Hold pauses an untriaged ticket, until his later Re-propose.
+test('ADR 0015: a plain newest comment, by the fleet or the owner, keeps an untriaged ticket on the frontier', () => {
+  for (const one of [comment(FLEET, 'Companion: #1401.', '2026-09-12T10:00:00.000Z'), comment(OWNER, 'QA note: the range also breaks at 320px. No need to hold.', '2026-09-12T10:00:00.000Z')]) {
+    const result = frontier([issue(1400, { labels: ['needs-triage'], comments: [one] })], { fleetIdentity: FLEET });
+    assert.deepEqual(result.eligible.map((item) => item.kind), ['ticket'], `${one.author}: ${one.body}`);
+  }
+});
+
+test("ADR 0015: the owner's Hold pauses an untriaged ticket whatever is said after it, until his Re-propose", () => {
+  const hold = comment(OWNER, 'Hold: waiting on the design.', '2026-09-12T09:00:00.000Z');
+  const again = comment(OWNER, 'Re-propose', '2026-09-12T10:00:00.000Z');
+  const serve = (comments) => frontier([issue(1402, { labels: ['needs-triage'], comments })], { fleetIdentity: FLEET });
+  for (const [what, comments] of [
+    ['Hold', [hold]],
+    ['Hold, then a fleet comment', [hold, comment(FLEET, 'Companion: #1403.', '2026-09-12T10:00:00.000Z')]],
+    ['Hold, then a fleet Re-propose', [hold, comment(FLEET, 'Re-propose', '2026-09-12T10:00:00.000Z')]],
+    ['Hold, then a plain owner comment', [hold, comment(OWNER, 'The design lands Friday.', '2026-09-12T10:00:00.000Z')]],
+    ['Hold, Re-propose, then Hold again', [hold, again, comment(OWNER, 'Hold', '2026-09-12T11:00:00.000Z')]],
+  ]) {
+    const result = serve(comments);
+    assert.deepEqual(result.eligible, [], what);
+    assert.match(result.skipped[0].reason, /on hold by the owner.*Re-propose lifts it/, what);
+  }
+  assert.deepEqual(serve([hold, again]).eligible.map((item) => item.number), [1402], 'Hold, then Re-propose');
+  assert.deepEqual(serve([hold, again, comment(OWNER, 'Thanks.', '2026-09-12T11:00:00.000Z')]).eligible.map((item) => item.number), [1402], 'a plain comment after the Re-propose does not bring the Hold back');
+});
+
+test('ADR 0015: a fleet comment beginning Hold pauses nothing', () => {
+  const result = frontier([issue(1405, { labels: ['needs-triage'], comments: [comment(FLEET, 'Hold', '2026-09-12T10:00:00.000Z')] })], { fleetIdentity: FLEET });
+  assert.deepEqual(result.eligible.map((item) => item.number), [1405]);
 });
 
 test('#154: a fleet comment matching the re-propose pattern is not the owner asking again', () => {
@@ -1034,6 +1057,37 @@ test('#207: a qualified approval is an approval with edits: the script leaves it
   assert.equal(triage.isExactApproval('\r\napproved\r\n'), true);
   assert.equal(triage.isExactApproval('Approved, but skip X'), false);
   assert.equal(triage.isExactApproval('Not approved'), false);
+});
+
+// The footer Claude Code appends to a comment it posts for the owner, byte for byte as on Endzone-Empire #3744 (2026-12-31).
+const CLAUDE_FOOTER = '\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_';
+
+test('an Approved followed only by the Claude Code footer is an exact approval: finalized by script and recorded approved', () => {
+  const footed = `Approved${CLAUDE_FOOTER}`;
+  for (const body of [footed, `${footed}\n`.replace(/\n/g, '\r\n')]) {
+    const world = finalizeWorld({ each: () => ({ thread: { approval: body } }) });
+    assert.equal(computeFrontier({ root: world.root, tenant: 'endzone', fixture: world.fixture, now: NOW }).eligible[0].withEdits, false);
+    const result = world.finalize();
+    assert.deepEqual(result.left, []);
+    assert.deepEqual(result.finalized.map((row) => row.issue), [40]);
+    assert.deepEqual(world.ledger().slice(1).map((row) => row.kind), ['approved', 'finalized']);
+  }
+});
+
+test('any other text around the Claude Code footer keeps an approval with edits, left to the Principal', () => {
+  for (const body of [
+    `Approved, but skip X${CLAUDE_FOOTER}`,
+    `Approved with: tier sonnet${CLAUDE_FOOTER}`,
+    `Approved\n\nAlso ping me first.${CLAUDE_FOOTER}`,
+    `Approved${CLAUDE_FOOTER}\n\nAlso ping me first.`,
+    'Approved\n\n---\nSkip the second premise.',
+  ]) {
+    const world = finalizeWorld({ each: () => ({ thread: { approval: body } }) });
+    assert.equal(computeFrontier({ root: world.root, tenant: 'endzone', fixture: world.fixture, now: NOW }).eligible[0].withEdits, true, body);
+    const result = world.finalize();
+    assert.deepEqual(result.finalized, [], body);
+    assert.deepEqual(result.left, [{ issue: 40, reason: 'not-exact-approval' }], body);
+  }
 });
 
 test('#207: each clause that fails leaves the issue to the Principal, named in left, with nothing posted, labelled or recorded', () => {
